@@ -21,6 +21,7 @@ const S = {
   endsAt: 0, overlayKey: '', settings: { rounds: 3, drawTime: 80 },
   tool: { color: '#000000', size: 10, eraser: false, arrow: false },
   arrow: null, kicked: false,
+  thumbs: {}, galleryKey: null, galleryOpenedFor: null,
   strokeId: 0, pending: [], flushing: false, drawing: false, last: null,
 };
 
@@ -129,6 +130,10 @@ function handle(m) {
   switch (m.type) {
     case 'state':
       playStateSounds(S.state, m);
+      // Keep a picture of each finished drawing for the end-of-game gallery.
+      if (m.phase === 'turn_end' && S.state?.phase === 'drawing' && !S.thumbs[m.turnId]) {
+        S.thumbs[m.turnId] = thumbFromCanvas(canvas);
+      }
       S.state = m;
       S.endsAt = m.endsIn != null ? performance.now() + m.endsIn : 0;
       render();
@@ -178,9 +183,26 @@ syncMute();
 const canvas = $('#board');
 const ctx = canvas.getContext('2d');
 function resetCanvas() { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); }
-function drawOp([, x0, y0, x1, y1, color, width]) {
-  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+function drawOpOn(c, [, x0, y0, x1, y1, color, width]) {
+  c.strokeStyle = color; c.lineWidth = width; c.lineCap = 'round'; c.lineJoin = 'round';
+  c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+}
+const drawOp = (op) => drawOpOn(ctx, op);
+
+// Gallery pictures: a small JPEG of a drawing, from a canvas or from its strokes.
+function thumbFromCanvas(src) {
+  const t = document.createElement('canvas');
+  t.width = 480; t.height = 360;
+  t.getContext('2d').drawImage(src, 0, 0, 480, 360);
+  return t.toDataURL('image/jpeg', 0.82);
+}
+function thumbFromOps(ops) {
+  const big = document.createElement('canvas');
+  big.width = W; big.height = H;
+  const c = big.getContext('2d');
+  c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
+  ops.forEach((o) => drawOpOn(c, o));
+  return thumbFromCanvas(big);
 }
 resetCanvas();
 
@@ -411,7 +433,99 @@ function render() {
     : 'Say hi to the team…';
 
   renderOverlay(st, isDrawer);
+  renderGallery(st);
 }
+
+/* ---------------- end-of-game gallery ---------------- */
+const VOTES = { best: { icon: '🏆', label: 'Best drawing' }, wtf: { icon: '🤔', label: 'What even is that?' } };
+const openGallery = () => { $('#gallery').classList.remove('hidden'); $('#galleryClose').focus(); };
+const closeGallery = () => $('#gallery').classList.add('hidden');
+$('#galleryClose').onclick = closeGallery;
+
+function renderGallery(st) {
+  const box = $('#gallery');
+  if (st.phase !== 'game_over' || !Array.isArray(st.gallery)) { box.classList.add('hidden'); return; }
+  const items = st.gallery;
+  const key = items.map((d) => d.id).join(',');
+  // Open it once, automatically, when a game ends.
+  if (S.galleryOpenedFor !== key) { S.galleryOpenedFor = key; if (items.length) openGallery(); }
+
+  const grid = $('#galleryGrid');
+  if (grid.dataset.key !== key) {
+    grid.dataset.key = key;
+    grid.innerHTML = items.length ? '' : '<p class="gallery-empty">No drawings this game.</p>';
+    items.forEach((d) => grid.append(galleryCard(d)));
+  }
+  // Live vote counts, your own votes, and who's leading.
+  const lead = {};
+  for (const cat of Object.keys(VOTES)) {
+    const top = Math.max(0, ...items.map((d) => d[cat]));
+    lead[cat] = top > 0 ? items.filter((d) => d[cat] === top) : [];
+  }
+  for (const d of items) {
+    const card = grid.querySelector(`[data-id="${d.id}"]`);
+    if (!card) continue;
+    for (const cat of Object.keys(VOTES)) {
+      const b = card.querySelector(`[data-vote="${cat}"]`);
+      if (b) { b.querySelector('span').textContent = d[cat]; b.classList.toggle('mine', st.myVotes?.[cat] === d.id); }
+      card.classList.toggle('lead-' + cat, lead[cat].includes(d));
+    }
+    card.querySelector('.g-badges').innerHTML = Object.keys(VOTES)
+      .filter((cat) => lead[cat].includes(d)).map((cat) => `<span>${VOTES[cat].icon} Leading</span>`).join('');
+  }
+  $('#awards').innerHTML = Object.entries(VOTES).map(([cat, v]) => {
+    const winners = lead[cat];
+    const who = winners.length
+      ? winners.map((d) => `<b>“${esc(d.word)}”</b> by ${esc(d.drawerName)}`).join(' &amp; ') +
+        ` · ${winners[0][cat]} vote${winners[0][cat] === 1 ? '' : 's'}`
+      : 'No votes yet';
+    return `<div class="award"><span class="award-title">${v.icon} ${v.label}</span>${who}</div>`;
+  }).join('');
+}
+
+function galleryCard(d) {
+  const fig = document.createElement('figure');
+  fig.className = 'g-card';
+  fig.dataset.id = d.id;
+  const mine = d.drawer === S.pid;
+  fig.innerHTML = `
+    <div class="g-badges"></div>
+    <img alt="${esc(d.word)}, drawn by ${esc(d.drawerName)}">
+    <figcaption><b>${esc(d.word)}</b><span class="by">by ${esc(d.drawerName)}</span>
+      ${d.level ? `<span class="lvl lvl-${esc(d.level)}">${esc(LEVEL_NAMES[d.level] || d.level)}</span>` : ''}</figcaption>
+    ${mine ? '<div class="g-own">Your drawing</div>' : `
+    <div class="g-votes">
+      ${Object.entries(VOTES).map(([cat, v]) => `<button class="vote" data-vote="${cat}" title="${v.label}" aria-label="Vote ${v.label}">${v.icon} <span>0</span></button>`).join('')}
+    </div>`}`;
+  const img = fig.querySelector('img');
+  if (S.thumbs[d.id]) img.src = S.thumbs[d.id];
+  else {
+    // You didn't see this one live (joined later), so fetch its strokes.
+    fetch(`/api/drawing?room=${encodeURIComponent(S.room)}&pid=${encodeURIComponent(S.pid)}&id=${d.id}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((j) => { S.thumbs[d.id] = thumbFromOps(j.ops || []); img.src = S.thumbs[d.id]; })
+      .catch(() => { img.alt = 'This drawing couldn’t be loaded'; });
+  }
+  img.onclick = () => {
+    $('#lightboxImg').src = img.src;
+    $('#lightboxImg').alt = img.alt;
+    $('#lightboxCaption').textContent = `“${d.word}” by ${d.drawerName}`;
+    $('#lightbox').classList.remove('hidden');
+  };
+  return fig;
+}
+$('#galleryGrid').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-vote]');
+  if (!b) return;
+  const id = Number(b.closest('.g-card').dataset.id);
+  try { await api('vote', { category: b.dataset.vote, id }); } catch (err) { toast(err.message); }
+});
+$('#lightbox').onclick = () => $('#lightbox').classList.add('hidden');
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('#lightbox').classList.contains('hidden')) $('#lightbox').classList.add('hidden');
+  else if (!$('#gallery').classList.contains('hidden')) closeGallery();
+});
 
 function inviteLink() {
   const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
@@ -474,6 +588,7 @@ function renderOverlay(st, isDrawer) {
       <div class="panel">
         <h2>Game over!</h2>
         <div class="podium">${podiumOrder.map((i) => `<div class="p${i + 1}"><span>${medal[i]}</span>${esc(ranked[i].name)}<small>${ranked[i].score} pts</small></div>`).join('')}</div>
+        ${st.gallery?.length ? `<p><button class="btn primary" data-act="gallery">🖼️ See the gallery &amp; vote</button></p>` : ''}
         ${isHost ? `<button class="btn gold" data-act="start" ${st.players.length >= 2 ? '' : 'disabled'}>Play again</button>`
         : `<p>Waiting for ${esc(playerName(st.host))} to start another game…</p>`}
       </div>`;
@@ -490,6 +605,7 @@ $('#overlay').addEventListener('click', async (e) => {
   if (!b) return;
   try {
     if (b.dataset.act === 'copy') return copyInvite();
+    if (b.dataset.act === 'gallery') return openGallery();
     if (b.dataset.act === 'start') { b.disabled = true; await api('start', S.settings); }
     if (b.dataset.word) {
       document.querySelectorAll('[data-word]').forEach((x) => (x.disabled = true));

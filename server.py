@@ -47,6 +47,10 @@ def streak_bonus(streak):
     return STREAK_BONUS[max(1, min(streak, 5))]
 
 
+# Gallery vote categories: "best" = Best drawing, "wtf" = What even is that?
+VOTE_CATEGORIES = ("best", "wtf")
+
+
 def load_words():
     tiers = {level: [] for level in LEVELS}
     level = "medium"  # words above any heading count as medium
@@ -140,6 +144,11 @@ class Room:
         self.hints_given = 0
         self.used_words = set()
         self.reason = ""
+        # End-of-game gallery: one entry per finished drawing, plus everyone's votes.
+        self.turn_id = 0           # increases every turn; identifies drawings
+        self.drawer_name = ""
+        self.gallery = []          # [{"id", "drawer", "drawerName", "word", "level", "ops"}]
+        self.votes = {cat: {} for cat in VOTE_CATEGORIES}   # category -> {voter id: drawing id}
 
     # ---------- messaging ----------
     def broadcast(self, msg, only=None):
@@ -176,12 +185,30 @@ class Room:
             "level": self.level if self.word else None,
             "mult": LEVELS[self.level] if self.word and self.level else None,
             "reason": self.reason,
+            "turnId": self.turn_id,
+            **(self.gallery_view(p) if self.phase == "game_over" else {}),
             "players": [
                 {"id": q.id, "name": q.name, "color": q.color, "score": q.score,
                  "turnPoints": q.turn_points, "guessed": q.guessed, "connected": q.connected,
                  "streak": q.streak}
                 for q in self.players.values()
             ],
+        }
+
+    def gallery_view(self, p):
+        """Gallery summary for one player: drawings (without strokes), vote counts, their votes."""
+        counts = {cat: {} for cat in VOTE_CATEGORIES}
+        for cat, ballots in self.votes.items():
+            for drawing_id in ballots.values():
+                counts[cat][drawing_id] = counts[cat].get(drawing_id, 0) + 1
+        return {
+            "gallery": [
+                {"id": d["id"], "drawer": d["drawer"], "drawerName": d["drawerName"],
+                 "word": d["word"], "level": d["level"],
+                 **{cat: counts[cat].get(d["id"], 0) for cat in VOTE_CATEGORIES}}
+                for d in self.gallery
+            ],
+            "myVotes": {cat: self.votes[cat].get(p.id) for cat in VOTE_CATEGORIES},
         }
 
     def push_state(self):
@@ -197,6 +224,8 @@ class Room:
             p.streak = 0
         self.round = 0
         self.used_words = set()
+        self.gallery = []
+        self.votes = {cat: {} for cat in VOTE_CATEGORIES}
         self.system("Game started. Good luck, wizards! 🪄", kind="good")
         self.next_round()
 
@@ -243,7 +272,9 @@ class Room:
         self.used_words.add(self.word)
         self.phase = "drawing"
         self.deadline = time.time() + self.draw_time
+        self.turn_id += 1
         drawer = self.players.get(self.drawer)
+        self.drawer_name = drawer.name if drawer else "Someone"
         mult = LEVELS[self.level]
         article = "an" if self.level[0] in "aeiou" else "a"
         self.system(f"{drawer.name if drawer else 'Someone'} is drawing {article} {self.level} word "
@@ -253,11 +284,15 @@ class Room:
     def end_turn(self, reason, played=False):
         """played=True when the turn ran its course (time ran out or everyone guessed).
         Only then does missing the word break a streak; a drawer leaving doesn't."""
+        self.phase_before_end = self.phase
         self.phase = "turn_end"
         self.reason = reason
         self.deadline = time.time() + TURN_END_TIME
         if self.word:
             self.system(f'{reason} The word was "{self.word}".')
+        if self.word and self.strokes and self.phase_before_end == "drawing":
+            self.gallery.append({"id": self.turn_id, "drawer": self.drawer, "drawerName": self.drawer_name,
+                                 "word": self.word, "level": self.level, "ops": list(self.strokes)})
         if played and self.word:
             for p in self.guessers():
                 if not p.guessed and p.streak:
@@ -465,8 +500,28 @@ def act_kick(room, p, data):
     room.remove(target.id, removed=True)
 
 
+def act_vote(room, p, data):
+    """Gallery vote: one per category; voting for the same drawing again takes it back."""
+    if room.phase != "game_over":
+        return "Voting opens when the game ends"
+    cat = data.get("category")
+    if cat not in VOTE_CATEGORIES:
+        return "Unknown vote"
+    drawing = next((d for d in room.gallery if d["id"] == data.get("id")), None)
+    if not drawing:
+        return "That drawing isn't in the gallery"
+    if drawing["drawer"] == p.id:
+        return "You can't vote for your own drawing"
+    if room.votes[cat].get(p.id) == drawing["id"]:
+        del room.votes[cat][p.id]
+    else:
+        room.votes[cat][p.id] = drawing["id"]
+    room.push_state()
+
+
 ACTIONS = {"start": act_start, "choose": act_choose, "draw": act_draw,
-           "undo": act_undo, "clear": act_clear, "chat": act_chat, "kick": act_kick}
+           "undo": act_undo, "clear": act_clear, "chat": act_chat, "kick": act_kick,
+           "vote": act_vote}
 
 
 def api_join(data):
@@ -523,6 +578,21 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/events":
             return self.events(parse_qs(url.query))
+        if url.path == "/api/drawing":
+            # Strokes for one gallery drawing, for players who didn't see it live.
+            qs = parse_qs(url.query)
+            with LOCK:
+                room = ROOMS.get(qs.get("room", [""])[0].upper())
+                p = room.players.get(qs.get("pid", [""])[0]) if room else None
+                try:
+                    want = int(qs.get("id", ["0"])[0])
+                except ValueError:
+                    want = 0
+                d = next((d for d in room.gallery if d["id"] == want), None) if p else None
+                ops = list(d["ops"]) if d else None
+            if ops is None:
+                return self.send_json(404, {"error": "Not found"})
+            return self.send_json(200, {"ops": ops})
         path = "/index.html" if url.path == "/" else url.path
         full = os.path.normpath(os.path.join(PUBLIC, path.lstrip("/")))
         if not full.startswith(PUBLIC + os.sep) or not os.path.isfile(full):

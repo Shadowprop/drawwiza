@@ -80,6 +80,25 @@
     </main>
   </div>
 
+  <!-- End-of-game gallery -->
+  <div id="gallery" class="gallery hidden" role="dialog" aria-modal="true" aria-labelledby="galleryTitle">
+    <div class="gallery-inner">
+      <div class="gallery-head">
+        <div>
+          <h2 id="galleryTitle">🖼️ Gallery</h2>
+          <p>Vote for one <b>🏆 Best drawing</b> and one <b>🤔 What even is that?</b> Tap a vote again to take it back.</p>
+        </div>
+        <button class="btn gold" id="galleryClose">Back to results</button>
+      </div>
+      <div class="awards" id="awards"></div>
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </div>
+  </div>
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Drawing">
+    <img id="lightboxImg" alt="">
+    <p id="lightboxCaption"></p>
+  </div>
+
   <div id="toast" class="toast hidden" role="status"></div>
   <script src="/sfx.js"></script>
   <script src="/scrolldraw.js"></script>
