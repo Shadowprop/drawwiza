@@ -115,6 +115,22 @@ input, select { font: inherit; color: inherit; }
   touch-action: none; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
 }
+#preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.drawer-tag {
+  position: absolute; top: 10px; left: 10px; max-width: calc(100% - 20px);
+  background: var(--wiza-ink); color: #fff; font-weight: 900; font-size: 16px;
+  padding: 7px 14px; border-radius: 999px; box-shadow: 0 4px 12px rgba(20, 8, 70, .3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
+.drawer-tag b { color: var(--gold); font-weight: 900; }
+.player.drawing { background: var(--amber-soft); box-shadow: inset 0 0 0 2px var(--gold); }
+.player .kick {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line);
+  background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 900; line-height: 1;
+  padding: 0; opacity: .55;
+}
+.player:hover .kick, .player .kick:focus-visible { opacity: 1; }
+.player .kick:hover { border-color: var(--red); color: var(--red); }
 .canvas-wrap, .toolbar { touch-action: manipulation; -webkit-user-select: none; user-select: none; }
 #board.can-draw { cursor: crosshair; }
 

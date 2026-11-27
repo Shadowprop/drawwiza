@@ -269,15 +269,15 @@ class Room:
         if changed:
             self.push_state()
 
-    def remove(self, pid):
+    def remove(self, pid, removed=False):
         p = self.players.pop(pid)
         if p.q is not None:
             p.q.put(None)
-        self.system(f"{p.name} left the room", kind="leave")
+        self.system(f"{p.name} was removed by the host" if removed else f"{p.name} left the room", kind="leave")
         if self.host == pid:
             self.host = next(iter(self.players), None)
         if pid == self.drawer and self.phase in ("choosing", "drawing"):
-            self.end_turn(f"{p.name} left while drawing.")
+            self.end_turn(f"{p.name} was removed while drawing." if removed else f"{p.name} left while drawing.")
         elif self.phase == "drawing":
             self.check_all_guessed()
         self.push_state()
@@ -391,15 +391,29 @@ def act_chat(room, p, data):
             if not room.check_all_guessed():
                 room.push_state()
             return None
+        allowed_typos = 2 if len(answer) >= 8 else 1
+        if len(answer) >= 4 and edit_distance(guess, answer) <= allowed_typos:
+            # Near-misses stay private so they don't give the answer away.
+            p.send({"type": "chat", "kind": "msg", "name": p.name, "color": p.color, "text": text})
+            p.send({"type": "chat", "kind": "close", "text": f"“{text}” is close! Only you can see this guess."})
+            return None
         room.broadcast({"type": "chat", "kind": "msg", "name": p.name, "color": p.color, "text": text})
-        if len(answer) >= 4 and edit_distance(guess, answer) == 1:
-            p.send({"type": "chat", "kind": "close", "text": f"“{text}” is close!"})
         return None
     room.broadcast({"type": "chat", "kind": "msg", "name": p.name, "color": p.color, "text": text})
 
 
+def act_kick(room, p, data):
+    if p.id != room.host:
+        return "Only the host can remove players"
+    target = room.players.get(data.get("target"))
+    if not target or target.id == p.id:
+        return "That player can't be removed"
+    target.send({"type": "kicked"})
+    room.remove(target.id, removed=True)
+
+
 ACTIONS = {"start": act_start, "choose": act_choose, "draw": act_draw,
-           "undo": act_undo, "clear": act_clear, "chat": act_chat}
+           "undo": act_undo, "clear": act_clear, "chat": act_chat, "kick": act_kick}
 
 
 def api_join(data):

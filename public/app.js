@@ -10,13 +10,15 @@ const ICONS = {
   eraser: '<svg viewBox="0 0 24 24"><path d="M16 3l5 5-10 10H6l-3-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 10l5 5M6 18h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10a6 6 0 010 12h-3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   hand: '<svg viewBox="0 0 24 24"><path d="M9 11V5a1.5 1.5 0 013 0v5m0-1V4a1.5 1.5 0 013 0v6m0-2a1.5 1.5 0 013 0v6a7 7 0 01-7 7h-1a6 6 0 01-4.6-2.2L3.6 15a1.6 1.6 0 012.4-2L9 15v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24"><path d="M5 19L19 5M10 5h9v9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 const S = {
   room: null, pid: null, name: '', state: null, es: null,
   endsAt: 0, overlayKey: '', settings: { rounds: 3, drawTime: 80 },
-  tool: { color: '#000000', size: 10, eraser: false },
+  tool: { color: '#000000', size: 10, eraser: false, arrow: false },
+  arrow: null, kicked: false,
   strokeId: 0, pending: [], flushing: false, drawing: false, last: null,
 };
 
@@ -104,6 +106,7 @@ function connect() {
   es.onopen = () => { retries = 0; };
   es.onmessage = (e) => handle(JSON.parse(e.data));
   es.onerror = async () => {
+    if (S.kicked || S.es !== es) return;
     if (es.readyState !== EventSource.CLOSED) return; // browser is retrying by itself
     if (++retries > 5) return showLanding('Lost connection to the room.');
     toast('Reconnecting…');
@@ -131,6 +134,14 @@ function handle(m) {
     case 'draw': m.ops.forEach(drawOp); break;
     case 'strokes': resetCanvas(); m.ops.forEach(drawOp); break;
     case 'clear': resetCanvas(); break;
+    case 'kicked': {
+      S.kicked = true;
+      S.es?.close();
+      try { sessionStorage.removeItem('wd:pid:' + S.room); } catch { /* storage unavailable */ }
+      history.replaceState(null, '', location.pathname);
+      showLanding('The host removed you from that game.');
+      break;
+    }
   }
 }
 
@@ -156,17 +167,50 @@ function addSeg(a, b) {
 }
 // Input: mouse, trackpad, pen and touchscreens. Pointer events cover all of them;
 // raw touch events are a fallback for browsers without pointer events.
+// Arrow tool: drag from tail to tip; a preview follows until you let go.
+const preview = $('#preview');
+const pctx = preview.getContext('2d');
+function arrowSegs(a, b, width) {
+  const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const head = Math.max(18, width * 3);
+  const wing = (d) => [Math.round(b[0] - head * Math.cos(ang + d)), Math.round(b[1] - head * Math.sin(ang + d))];
+  return [[a, b], [b, wing(0.5)], [b, wing(-0.5)]];
+}
+function drawArrowPreview() {
+  pctx.clearRect(0, 0, W, H);
+  if (!S.arrow) return;
+  pctx.strokeStyle = S.tool.color; pctx.lineWidth = S.tool.size; pctx.lineCap = 'round';
+  for (const [a, b] of arrowSegs(S.arrow.a, S.arrow.b, S.tool.size)) {
+    pctx.beginPath(); pctx.moveTo(a[0], a[1]); pctx.lineTo(b[0], b[1]); pctx.stroke();
+  }
+}
+
 function startStroke(pt) {
   if (!canDraw()) return false;
   S.drawing = true; S.strokeId++;
-  const p = pos(pt); S.last = p; addSeg(p, p);
+  const p = pos(pt); S.last = p;
+  if (S.tool.arrow) { S.arrow = { a: p, b: p }; drawArrowPreview(); } else addSeg(p, p);
   return true;
 }
 function moveStroke(pts) {
   if (!S.drawing) return;
-  for (const pt of pts) { const p = pos(pt); addSeg(S.last, p); S.last = p; }
+  for (const pt of pts) {
+    const p = pos(pt);
+    if (S.arrow) S.arrow.b = p; else addSeg(S.last, p);
+    S.last = p;
+  }
+  if (S.arrow) drawArrowPreview();
 }
-const stop = () => { S.drawing = false; S.pointerId = null; };
+const stop = () => {
+  if (S.arrow) {
+    const { a, b } = S.arrow;
+    S.arrow = null; drawArrowPreview();
+    if (canDraw() && Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
+      for (const [x, y] of arrowSegs(a, b, S.tool.size)) addSeg(x, y);
+    }
+  }
+  S.drawing = false; S.pointerId = null;
+};
 
 if (window.PointerEvent) {
   canvas.addEventListener('pointerdown', (e) => {
@@ -241,6 +285,7 @@ function buildToolbar() {
     <div class="sizes">${SIZES.map((s) => `<button class="tool" data-size="${s}" aria-label="Brush size ${s}"><span class="dot" style="width:${Math.min(s, 26)}px;height:${Math.min(s, 26)}px"></span></button>`).join('')}</div>
     <div class="tools">
       <button class="tool touch-toggle" data-act="touch" title="Touch mode: draw with your finger on the touchscreen">${ICONS.hand}<span>Touch</span></button>
+      <button class="tool" data-act="arrow" title="Arrow: drag from tail to tip" aria-label="Arrow">${ICONS.arrow}</button>
       <button class="tool" data-act="eraser" title="Eraser">${ICONS.eraser}</button>
       <button class="tool" data-act="undo" title="Undo (Ctrl/⌘+Z)">${ICONS.undo}</button>
       <button class="tool danger" data-act="clear" title="Clear canvas">${ICONS.trash}</button>
@@ -250,7 +295,8 @@ function buildToolbar() {
     if (!b) return;
     if (b.dataset.color) { S.tool.color = b.dataset.color; S.tool.eraser = false; }
     if (b.dataset.size) S.tool.size = +b.dataset.size;
-    if (b.dataset.act === 'eraser') S.tool.eraser = !S.tool.eraser;
+    if (b.dataset.act === 'eraser') { S.tool.eraser = !S.tool.eraser; if (S.tool.eraser) S.tool.arrow = false; }
+    if (b.dataset.act === 'arrow') { S.tool.arrow = !S.tool.arrow; if (S.tool.arrow) S.tool.eraser = false; }
     if (b.dataset.act === 'touch') {
       S.touchMode = !S.touchMode;
       store.set('localStorage', 'wd:touchMode', S.touchMode ? '1' : '0');
@@ -266,6 +312,7 @@ function syncToolbar() {
   document.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', !S.tool.eraser && b.dataset.color === S.tool.color));
   document.querySelectorAll('[data-size]').forEach((b) => b.classList.toggle('active', +b.dataset.size === S.tool.size));
   document.querySelector('[data-act="eraser"]').classList.toggle('active', S.tool.eraser);
+  document.querySelector('[data-act="arrow"]').classList.toggle('active', S.tool.arrow);
   document.querySelector('[data-act="touch"]').classList.toggle('active', !!S.touchMode);
 }
 buildToolbar();
@@ -295,17 +342,26 @@ function render() {
   // Players
   const ranked = [...st.players].sort((a, b) => b.score - a.score);
   const rankOf = new Map(ranked.map((p, i) => [p.id, i + 1]));
+  const iAmHost = st.host === S.pid;
   $('#players').innerHTML = st.players.map((p) => `
-    <div class="player ${p.id === S.pid ? 'me' : ''} ${p.guessed ? 'guessed' : ''} ${p.connected ? '' : 'away'}">
+    <div class="player ${p.id === S.pid ? 'me' : ''} ${p.guessed ? 'guessed' : ''} ${p.connected ? '' : 'away'} ${p.id === st.drawer && playing ? 'drawing' : ''}">
       <span class="rank">#${rankOf.get(p.id)}</span>
       <span class="avatar" style="background:${p.color}">${esc(p.name[0]?.toUpperCase())}
         ${p.id === st.drawer && playing ? '<span class="badge" title="Drawing">✏️</span>' : p.id === st.host ? '<span class="badge" title="Host">👑</span>' : ''}
       </span>
       <span class="info">
         <div class="name">${esc(p.name)} ${p.id === S.pid ? '<em>(you)</em>' : ''}</div>
-        <div class="score">${p.score} pts</div>
+        <div class="score">${p.id === st.drawer && playing ? 'Drawing · ' : ''}${p.score} pts</div>
       </span>
+      ${iAmHost && p.id !== S.pid ? `<button class="kick" data-kick="${esc(p.id)}" data-name="${esc(p.name)}" title="Remove ${esc(p.name)} from the game" aria-label="Remove ${esc(p.name)} from the game">✕</button>` : ''}
     </div>`).join('');
+
+  // Who's drawing, shown on the canvas itself
+  const tag = $('#drawerTag');
+  tag.classList.toggle('hidden', st.phase !== 'drawing');
+  if (st.phase === 'drawing') {
+    tag.innerHTML = isDrawer ? '✏️ <b>You’re</b> drawing' : `✏️ <b>${esc(playerName(st.drawer))}</b> is drawing`;
+  }
 
   // Toolbar + canvas cursor
   $('#toolbar').classList.toggle('hidden', !(isDrawer && st.phase === 'drawing'));
@@ -398,6 +454,13 @@ $('#overlay').addEventListener('click', async (e) => {
       await api('choose', { word: b.dataset.word });
     }
   } catch (err) { toast(err.message); b.disabled = false; }
+});
+
+$('#players').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-kick]');
+  if (!b) return;
+  if (!confirm(`Remove ${b.dataset.name} from the game?`)) return;
+  try { await api('kick', { target: b.dataset.kick }); } catch (err) { toast(err.message); }
 });
 
 /* ---------------- chat ---------------- */
