@@ -115,6 +115,16 @@ input, select { font: inherit; color: inherit; }
   touch-action: none; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
 }
+/* Word difficulty: easy / medium / hard */
+.lvl { display: inline-block; font-size: 12px; font-weight: 900; letter-spacing: .3px; padding: 3px 9px; border-radius: 999px; background: var(--green-soft); color: #0E7A50; white-space: nowrap; vertical-align: middle; }
+.lvl-medium .lvl, .lvl.lvl-medium { background: var(--amber-soft); color: #8A5A00; }
+.lvl-hard .lvl, .lvl.lvl-hard { background: #FFE1E1; color: #B42318; }
+.drawer-tag .lvl { margin-left: 8px; }
+.choices .choice { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 130px; padding: 12px 16px; background: var(--surface); }
+.choices .choice-word { font-size: 18px; font-weight: 900; }
+.choices .choice.lvl-easy { border-color: var(--green); box-shadow: 0 4px 0 #148A5B; }
+.choices .choice.lvl-medium { border-color: var(--gold); box-shadow: 0 4px 0 #D89B12; }
+.choices .choice.lvl-hard { border-color: var(--red); box-shadow: 0 4px 0 #B42318; }
 #preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .drawer-tag {
   position: absolute; top: 10px; left: 10px; max-width: calc(100% - 20px);

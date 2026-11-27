@@ -1,108 +1,9 @@
 # Wiza Draw word list: one word or phrase per line. Lines starting with # are ignored.
+# Words are grouped by difficulty. The drawer is offered one word from each group:
+#   [easy] = 1x points, [medium] = 1.5x points, [hard] = 2x points
+# Add a word under whichever heading fits.
 
-# --- Wiza & prospecting ---
-prospect
-lead
-pipeline
-quota
-cold call
-cold email
-inbox
-email
-phone number
-linkedin
-chrome extension
-spreadsheet
-database
-contact list
-org chart
-business card
-funnel
-magnet
-target
-bullseye
-handshake
-contract
-signature
-demo
-dashboard
-bar chart
-pie chart
-magnifying glass
-megaphone
-gong
-money bag
-piggy bank
-dollar
-rocket
-unicorn
-trophy
-podium
-headset
-voicemail
-envelope
-paper plane
-mailbox
-stamp
-at sign
-hashtag
-
-# --- wizards (wiza... wizard, get it?) ---
-wizard
-wizard hat
-magic wand
-crystal ball
-spellbook
-potion
-cauldron
-owl
-broomstick
-dragon
-castle
-rabbit in a hat
-shooting star
-
-# --- office & startup life ---
-laptop
-keyboard
-computer mouse
-wifi
-coffee
-coffee mug
-whiteboard
-sticky note
-calendar
-meeting
-video call
-standup
-deadline
-hourglass
-alarm clock
-office chair
-desk
-plant
-cactus
-ping pong
-pizza
-donut
-taco
-sandwich
-robot
-cloud
-server
-bug
-lightbulb
-brain
-battery
-thumbs up
-high five
-light switch
-stapler
-paperclip
-scissors
-backpack
-
-# --- everyday ---
+[easy]
 dog
 cat
 fish
@@ -113,37 +14,148 @@ snake
 spider
 octopus
 penguin
+owl
 apple
 banana
+pizza
+donut
+taco
+sandwich
 ice cream
 birthday cake
+coffee mug
 house
+castle
 bridge
 tree
 flower
+cactus
+plant
 mountain
 beach
-volcano
 rainbow
 sun
 moon
+cloud
 snowman
 airplane
 car
 bicycle
 train
 boat
+rocket
 guitar
 headphones
 camera
 television
+laptop
+keyboard
 book
 pencil
+scissors
+stapler
+paperclip
 umbrella
 glasses
 hat
 shoe
+backpack
 key
 lock
 ladder
 toothbrush
+lightbulb
+battery
+magnet
+target
+trophy
+dollar
+envelope
+mailbox
+calendar
+alarm clock
+hourglass
+desk
+robot
+dragon
+thumbs up
+
+[medium]
+wizard
+wizard hat
+magic wand
+crystal ball
+spellbook
+potion
+cauldron
+broomstick
+shooting star
+rabbit in a hat
+unicorn
+volcano
+money bag
+piggy bank
+megaphone
+magnifying glass
+handshake
+headset
+paper plane
+stamp
+at sign
+hashtag
+bar chart
+pie chart
+funnel
+bullseye
+business card
+office chair
+whiteboard
+sticky note
+computer mouse
+wifi
+coffee
+light switch
+ping pong
+high five
+bug
+brain
+podium
+gong
+signature
+contract
+email
+inbox
+phone number
+linkedin
+video call
+
+# Wiza and sales life: tricky to draw, worth double
+[hard]
+prospect
+lead
+lead list
+pipeline
+quota
+cold call
+cold email
+follow up
+chrome extension
+spreadsheet
+database
+contact list
+org chart
+demo
+dashboard
+voicemail
+meeting
+standup
+all hands
+deadline
+server
+onboarding
+churn
+unsubscribe
+inbox zero
+out of office
+product launch
+team offsite

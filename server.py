@@ -35,10 +35,24 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
+# Difficulty levels and their point multipliers. words.txt groups words under [easy] etc.
+LEVELS = {"easy": 1.0, "medium": 1.5, "hard": 2.0}
+
+
 def load_words():
+    tiers = {level: [] for level in LEVELS}
+    level = "medium"  # words above any heading count as medium
     with open(os.path.join(HERE, "words.txt"), encoding="utf-8") as f:
-        words = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
-    return list(dict.fromkeys(w.lower() for w in words))
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            heading = re.fullmatch(r"\[(\w+)\]", s)
+            if heading:
+                level = heading.group(1).lower() if heading.group(1).lower() in LEVELS else "medium"
+                continue
+            tiers[level].append(s.lower())
+    return {level: list(dict.fromkeys(words)) for level, words in tiers.items()}
 
 
 WORDS = load_words()
@@ -109,7 +123,8 @@ class Room:
         self.queue = []
         self.drawer = None
         self.word = None
-        self.choices = []
+        self.level = None      # difficulty of the word being drawn
+        self.choices = []      # [{"word", "level"}] offered to the drawer
         self.deadline = None
         self.strokes = []
         self.revealed = set()
@@ -147,7 +162,10 @@ class Room:
             "endsIn": ends_in,
             "hint": self.masked() if self.word else None,
             "word": self.word if show_word else None,
-            "choices": self.choices if (self.phase == "choosing" and p.id == self.drawer) else None,
+            "choices": [{**c, "mult": LEVELS[c["level"]]} for c in self.choices]
+            if (self.phase == "choosing" and p.id == self.drawer) else None,
+            "level": self.level if self.word else None,
+            "mult": LEVELS[self.level] if self.word and self.level else None,
             "reason": self.reason,
             "players": [
                 {"id": q.id, "name": q.name, "color": q.color, "score": q.score,
@@ -190,9 +208,14 @@ class Room:
         self.phase = "choosing"
         self.drawer = pid
         self.word = None
+        self.level = None
         self.reason = ""
-        pool = [w for w in WORDS if w not in self.used_words] or WORDS
-        self.choices = random.sample(pool, min(3, len(pool)))
+        # One word from each difficulty level, so the drawer can play it safe or go for 2x.
+        self.choices = []
+        for level, words in WORDS.items():
+            pool = [w for w in words if w not in self.used_words] or words
+            if pool:
+                self.choices.append({"word": random.choice(pool), "level": level})
         self.deadline = time.time() + CHOOSE_TIME
         self.strokes = []
         self.revealed = set()
@@ -203,13 +226,16 @@ class Room:
         self.broadcast({"type": "clear"})
         self.push_state()
 
-    def choose(self, word):
-        self.word = word
-        self.used_words.add(word)
+    def choose(self, choice):
+        self.word = choice["word"]
+        self.level = choice["level"]
+        self.used_words.add(self.word)
         self.phase = "drawing"
         self.deadline = time.time() + self.draw_time
         drawer = self.players.get(self.drawer)
-        self.system(f"{drawer.name if drawer else 'Someone'} is drawing now!")
+        mult = LEVELS[self.level]
+        self.system(f"{drawer.name if drawer else 'Someone'} is drawing a {self.level} word "
+                    f"({mult:g}x points)!")
         self.push_state()
 
     def end_turn(self, reason):
@@ -292,7 +318,7 @@ class Room:
         if self.deadline is None:
             return
         if self.phase == "choosing" and now >= self.deadline:
-            self.choose(random.choice(self.choices))
+            self.choose(random.choice(self.choices))  # drawer didn't pick in time
         elif self.phase == "drawing":
             if now >= self.deadline:
                 self.end_turn("Time's up!")
@@ -322,10 +348,10 @@ def act_start(room, p, data):
 def act_choose(room, p, data):
     if room.phase != "choosing" or p.id != room.drawer:
         return "Not your turn to choose"
-    word = data.get("word")
-    if word not in room.choices:
+    choice = next((c for c in room.choices if c["word"] == data.get("word")), None)
+    if not choice:
         return "Pick one of the offered words"
-    room.choose(word)
+    room.choose(choice)
 
 
 def valid_op(o):
@@ -378,13 +404,15 @@ def act_chat(room, p, data):
         guess, answer = norm(text), norm(room.word)
         if guess == answer:
             remaining = max(0.0, room.deadline - time.time())
-            pts = 50 + int(round(450 * remaining / room.draw_time))
+            mult = LEVELS.get(room.level, 1.0)
+            base = 50 + 450 * remaining / room.draw_time   # faster guesses score more
+            pts = int(round(base * mult))                  # harder words multiply it
             p.score += pts
             p.turn_points = pts
             p.guessed = True
             drawer = room.players.get(room.drawer)
             if drawer:
-                bonus = 25 + pts // 4
+                bonus = int(round((25 + base / 4) * mult))
                 drawer.score += bonus
                 drawer.turn_points += bonus
             room.system(f"{p.name} guessed the word! ✨", kind="correct")
@@ -571,7 +599,8 @@ def main():
     threading.Thread(target=ticker, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     server.daemon_threads = True
-    print(f"🪄 Wiza Draw is running with {len(WORDS)} words")
+    counts = ", ".join(f"{len(w)} {level}" for level, w in WORDS.items())
+    print(f"🪄 Wiza Draw is running with {counts} words")
     print(f"   On this computer:  http://localhost:{PORT}")
     print(f"   For teammates on the same network:  {LAN_URL}")
     try:

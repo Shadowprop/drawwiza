@@ -318,6 +318,8 @@ function syncToolbar() {
 buildToolbar();
 
 /* ---------------- rendering ---------------- */
+const LEVEL_NAMES = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
+const levelLabel = (level, mult) => `${esc(LEVEL_NAMES[level] || level)} · ${Number(mult) || 1}× points`;
 const playerName = (id) => S.state.players.find((p) => p.id === id)?.name || 'Someone';
 
 function render() {
@@ -360,7 +362,8 @@ function render() {
   const tag = $('#drawerTag');
   tag.classList.toggle('hidden', st.phase !== 'drawing');
   if (st.phase === 'drawing') {
-    tag.innerHTML = isDrawer ? '✏️ <b>You’re</b> drawing' : `✏️ <b>${esc(playerName(st.drawer))}</b> is drawing`;
+    const lvl = st.level ? ` <span class="lvl lvl-${esc(st.level)}">${levelLabel(st.level, st.mult)}</span>` : '';
+    tag.innerHTML = (isDrawer ? '✏️ <b>You’re</b> drawing' : `✏️ <b>${esc(playerName(st.drawer))}</b> is drawing`) + lvl;
   }
 
   // Toolbar + canvas cursor
@@ -389,7 +392,7 @@ $('#inviteBtn').onclick = copyInvite;
 function renderOverlay(st, isDrawer) {
   const ov = $('#overlay');
   const isHost = st.host === S.pid;
-  const key = [st.phase, st.host, isHost, st.players.length, st.drawer, st.round, (st.choices || []).join(), st.word].join('|');
+  const key = [st.phase, st.host, isHost, st.players.length, st.drawer, st.round, (st.choices || []).map((c) => c.word).join(), st.word].join('|');
   if (key === S.overlayKey) return;
   S.overlayKey = key;
 
@@ -416,13 +419,18 @@ function renderOverlay(st, isDrawer) {
       </div>`;
   } else if (st.phase === 'choosing') {
     html = isDrawer
-      ? `<div class="panel"><h2>Your turn to draw!</h2><p>Choose a word:</p>
-           <div class="choices">${st.choices.map((w) => `<button class="btn gold" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div></div>`
+      ? `<div class="panel"><h2>Your turn to draw!</h2><p>Pick a word. Harder words score more for you and the guessers.</p>
+           <div class="choices">${st.choices.map((c) => `
+             <button class="btn choice lvl-${esc(c.level)}" data-word="${esc(c.word)}">
+               <span class="choice-word">${esc(c.word)}</span>
+               <span class="lvl">${levelLabel(c.level, c.mult)}</span>
+             </button>`).join('')}</div></div>`
       : `<div class="panel"><h2>${esc(playerName(st.drawer))} is choosing a word…</h2><p>Get your guessing fingers ready. 🪄</p></div>`;
   } else if (st.phase === 'turn_end') {
     const rows = [...st.players].sort((a, b) => b.turnPoints - a.turnPoints)
       .map((p) => `<li><span>${esc(p.name)}</span><span class="${p.turnPoints ? 'plus' : 'zero'}">+${p.turnPoints}</span></li>`).join('');
     html = `<div class="panel"><p>${esc(st.reason)}</p><h2>The word was <span class="big-word">${esc(st.word || '…')}</span></h2>
+            ${st.level ? `<p><span class="lvl lvl-${esc(st.level)}">${levelLabel(st.level, st.mult)}</span></p>` : ''}
             <ul class="results">${rows}</ul></div>`;
   } else if (st.phase === 'game_over') {
     const ranked = [...st.players].sort((a, b) => b.score - a.score);
