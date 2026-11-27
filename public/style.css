@@ -115,6 +115,7 @@ input, select { font: inherit; color: inherit; }
   touch-action: none; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
 }
+.streak { display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 999px; background: #FFE8D6; color: #C2410C; font-size: 12px; font-weight: 900; font-style: normal; vertical-align: 1px; }
 .icon-btn { display: grid; place-items: center; padding: 6px 8px; }
 .icon-btn svg { width: 20px; height: 20px; display: block; }
 

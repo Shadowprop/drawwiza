@@ -44,6 +44,11 @@ window.Sfx = (() => {
   // Notes: C5 523, E5 659, G5 784, C6 1047, A5 880, E6 1319, G4 392, C4 262
   const SOUNDS = {
     correct: () => arp([523, 659, 784, 1047], 0.07, 0.28, { type: 'triangle', gain: 0.26 }), // you got it
+    // you got it again: a longer, faster run up with a sparkle on top
+    streak: () => {
+      arp([523, 659, 784, 1047, 1319], 0.055, 0.24, { type: 'triangle', gain: 0.24 });
+      tone(1568, 0.28, 0.35, { gain: 0.12 });
+    },
     otherCorrect: () => { tone(880, 0, 0.16, { gain: 0.12 }); tone(1319, 0.07, 0.22, { gain: 0.1 }); },
     close: () => tone(420, 0, 0.14, { type: 'square', gain: 0.05, slideTo: 540 }),
     join: () => tone(620, 0, 0.12, { gain: 0.1, slideTo: 940 }),

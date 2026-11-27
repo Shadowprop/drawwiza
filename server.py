@@ -38,6 +38,14 @@ COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 # Difficulty levels and their point multipliers. words.txt groups words under [easy] etc.
 LEVELS = {"easy": 1.0, "medium": 1.5, "hard": 2.0}
 
+# Streak bonus: guessing correctly on consecutive turns multiplies your points.
+# Key = turns in a row including this one; 5 or more uses the top value.
+STREAK_BONUS = {1: 1.0, 2: 1.2, 3: 1.5, 4: 1.75, 5: 2.0}
+
+
+def streak_bonus(streak):
+    return STREAK_BONUS[max(1, min(streak, 5))]
+
 
 def load_words():
     tiers = {level: [] for level in LEVELS}
@@ -100,6 +108,7 @@ class Player:
         self.color = color
         self.score = 0
         self.turn_points = 0
+        self.streak = 0          # correct guesses in a row (turns you draw don't count)
         self.guessed = False
         self.q = None
         self.connected = False
@@ -169,7 +178,8 @@ class Room:
             "reason": self.reason,
             "players": [
                 {"id": q.id, "name": q.name, "color": q.color, "score": q.score,
-                 "turnPoints": q.turn_points, "guessed": q.guessed, "connected": q.connected}
+                 "turnPoints": q.turn_points, "guessed": q.guessed, "connected": q.connected,
+                 "streak": q.streak}
                 for q in self.players.values()
             ],
         }
@@ -184,6 +194,7 @@ class Room:
         for p in self.players.values():
             p.score = 0
             p.turn_points = 0
+            p.streak = 0
         self.round = 0
         self.used_words = set()
         self.system("Game started. Good luck, wizards! 🪄", kind="good")
@@ -234,16 +245,25 @@ class Room:
         self.deadline = time.time() + self.draw_time
         drawer = self.players.get(self.drawer)
         mult = LEVELS[self.level]
-        self.system(f"{drawer.name if drawer else 'Someone'} is drawing a {self.level} word "
+        article = "an" if self.level[0] in "aeiou" else "a"
+        self.system(f"{drawer.name if drawer else 'Someone'} is drawing {article} {self.level} word "
                     f"({mult:g}x points)!")
         self.push_state()
 
-    def end_turn(self, reason):
+    def end_turn(self, reason, played=False):
+        """played=True when the turn ran its course (time ran out or everyone guessed).
+        Only then does missing the word break a streak; a drawer leaving doesn't."""
         self.phase = "turn_end"
         self.reason = reason
         self.deadline = time.time() + TURN_END_TIME
         if self.word:
             self.system(f'{reason} The word was "{self.word}".')
+        if played and self.word:
+            for p in self.guessers():
+                if not p.guessed and p.streak:
+                    if p.streak >= 3:
+                        self.system(f"{p.name}'s 🔥{p.streak} streak is over.", kind="leave")
+                    p.streak = 0
         self.push_state()
 
     def end_game(self):
@@ -276,7 +296,7 @@ class Room:
     def check_all_guessed(self):
         active = [p for p in self.guessers() if p.connected]
         if active and all(p.guessed for p in active):
-            self.end_turn("Everyone guessed it!")
+            self.end_turn("Everyone guessed it!", played=True)
             return True
         return False
 
@@ -321,7 +341,7 @@ class Room:
             self.choose(random.choice(self.choices))  # drawer didn't pick in time
         elif self.phase == "drawing":
             if now >= self.deadline:
-                self.end_turn("Time's up!")
+                self.end_turn("Time's up!", played=True)
             else:
                 self.maybe_hint(now)
         elif self.phase == "turn_end" and now >= self.deadline:
@@ -406,7 +426,9 @@ def act_chat(room, p, data):
             remaining = max(0.0, room.deadline - time.time())
             mult = LEVELS.get(room.level, 1.0)
             base = 50 + 450 * remaining / room.draw_time   # faster guesses score more
-            pts = int(round(base * mult))                  # harder words multiply it
+            p.streak += 1
+            streak_mult = streak_bonus(p.streak)
+            pts = int(round(base * mult * streak_mult))    # harder words and streaks multiply it
             p.score += pts
             p.turn_points = pts
             p.guessed = True
@@ -415,7 +437,10 @@ def act_chat(room, p, data):
                 bonus = int(round((25 + base / 4) * mult))
                 drawer.score += bonus
                 drawer.turn_points += bonus
-            room.broadcast({"type": "chat", "kind": "correct", "pid": p.id, "text": f"{p.name} guessed the word! ✨"})
+            text = f"{p.name} guessed the word! ✨"
+            if p.streak >= 2:
+                text += f" 🔥 {p.streak} in a row ({streak_mult:g}× streak bonus)"
+            room.broadcast({"type": "chat", "kind": "correct", "pid": p.id, "streak": p.streak, "text": text})
             if not room.check_all_guessed():
                 room.push_state()
             return None

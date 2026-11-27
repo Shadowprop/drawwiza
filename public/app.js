@@ -161,7 +161,7 @@ function playStateSounds(prev, next) {
   } else if (next.phase === 'game_over' && prev.phase !== 'game_over') Sfx.play('gameOver');
 }
 function chatSound(m) {
-  if (m.kind === 'correct') Sfx.play(m.pid === S.pid ? 'correct' : 'otherCorrect');
+  if (m.kind === 'correct') Sfx.play(m.pid !== S.pid ? 'otherCorrect' : m.streak >= 2 ? 'streak' : 'correct');
   else if (m.kind === 'close') Sfx.play('close');
   else if (m.kind === 'join') Sfx.play('join');
 }
@@ -348,6 +348,11 @@ buildToolbar();
 
 /* ---------------- rendering ---------------- */
 const LEVEL_NAMES = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
+// 🔥 badge for 2+ correct guesses in a row; matches the server's streak bonus table.
+const STREAK_BONUS = [1, 1, 1.2, 1.5, 1.75, 2];
+const streakBadge = (n) => (n >= 2
+  ? ` <span class="streak" title="${n} correct in a row. Next correct guess: ${STREAK_BONUS[Math.min(n + 1, 5)]}× points">🔥${n}</span>`
+  : '');
 const levelLabel = (level, mult) => `${esc(LEVEL_NAMES[level] || level)} · ${Number(mult) || 1}× points`;
 const playerName = (id) => S.state.players.find((p) => p.id === id)?.name || 'Someone';
 
@@ -382,7 +387,7 @@ function render() {
       </span>
       <span class="info">
         <div class="name">${esc(p.name)} ${p.id === S.pid ? '<em>(you)</em>' : ''}</div>
-        <div class="score">${p.id === st.drawer && playing ? 'Drawing · ' : ''}${p.score} pts</div>
+        <div class="score">${p.id === st.drawer && playing ? 'Drawing · ' : ''}${p.score} pts${streakBadge(p.streak)}</div>
       </span>
       ${iAmHost && p.id !== S.pid ? `<button class="kick" data-kick="${esc(p.id)}" data-name="${esc(p.name)}" title="Remove ${esc(p.name)} from the game" aria-label="Remove ${esc(p.name)} from the game">✕</button>` : ''}
     </div>`).join('');
@@ -457,7 +462,7 @@ function renderOverlay(st, isDrawer) {
       : `<div class="panel"><h2>${esc(playerName(st.drawer))} is choosing a word…</h2><p>Get your guessing fingers ready. 🪄</p></div>`;
   } else if (st.phase === 'turn_end') {
     const rows = [...st.players].sort((a, b) => b.turnPoints - a.turnPoints)
-      .map((p) => `<li><span>${esc(p.name)}</span><span class="${p.turnPoints ? 'plus' : 'zero'}">+${p.turnPoints}</span></li>`).join('');
+      .map((p) => `<li><span>${esc(p.name)}${p.guessed ? streakBadge(p.streak) : ''}</span><span class="${p.turnPoints ? 'plus' : 'zero'}">+${p.turnPoints}</span></li>`).join('');
     html = `<div class="panel"><p>${esc(st.reason)}</p><h2>The word was <span class="big-word">${esc(st.word || '…')}</span></h2>
             ${st.level ? `<p><span class="lvl lvl-${esc(st.level)}">${levelLabel(st.level, st.mult)}</span></p>` : ''}
             <ul class="results">${rows}</ul></div>`;
