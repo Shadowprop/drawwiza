@@ -1,0 +1,7 @@
+# Local-only files, not part of the deployed game
+.claude/
+diag.log
+__pycache__/
+.DS_Store
+public/touch-test.html
+artifact/

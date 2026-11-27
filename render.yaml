@@ -1,0 +1,10 @@
+# Render Blueprint: in Render, choose New > Blueprint and pick this repository.
+services:
+  - type: web
+    name: wiza-draw
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    healthCheckPath: /
+    autoDeploy: true

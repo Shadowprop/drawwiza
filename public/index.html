@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wiza Draw</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Landing -->
+  <div id="landing" class="screen landing">
+    <div class="landing-card">
+      <div class="logo big">
+        <img src="/favicon.svg" alt="" class="logo-hat">
+        <span class="logo-word">wiza<b>draw</b></span>
+      </div>
+      <p class="tagline">Draw it. Guess it. Close the deal.</p>
+
+      <label class="field">
+        <span>Your name</span>
+        <input id="nameInput" maxlength="20" placeholder="e.g. Stephen" autocomplete="nickname">
+      </label>
+
+      <button id="createBtn" class="btn primary block">Create a private room</button>
+      <div class="divider"><span>or join a room</span></div>
+      <div class="join-row">
+        <input id="codeInput" maxlength="6" placeholder="Room code" autocomplete="off">
+        <button id="joinBtn" class="btn">Join</button>
+      </div>
+      <p id="landingError" class="error" role="alert"></p>
+    </div>
+
+    <ol class="how">
+      <li><b>1</b><span>Take turns being the drawer. Pick one of three words.</span></li>
+      <li><b>2</b><span>Everyone else types guesses in the chat. Faster guesses score more.</span></li>
+      <li><b>3</b><span>Most points after the final round wins. 🏆</span></li>
+    </ol>
+  </div>
+
+  <!-- Game -->
+  <div id="game" class="screen game hidden">
+    <header class="topbar">
+      <div class="logo">
+        <img src="/favicon.svg" alt="" class="logo-hat">
+        <span class="logo-word">wiza<b>draw</b></span>
+      </div>
+      <div class="round" id="roundInfo">Lobby</div>
+      <div class="hint" id="wordHint" aria-live="polite"></div>
+      <div class="timer" id="timer" title="Time left">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M12 9v4l2.5 2M9 2h6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+        <span id="timerText">–</span>
+      </div>
+      <button class="btn ghost small" id="inviteBtn">Copy invite link</button>
+    </header>
+
+    <main class="layout">
+      <aside class="players card" id="players" aria-label="Players"></aside>
+
+      <section class="stage">
+        <div class="canvas-wrap card">
+          <canvas id="board" width="800" height="600"></canvas>
+          <div class="overlay hidden" id="overlay"></div>
+        </div>
+        <div class="toolbar card hidden" id="toolbar"></div>
+      </section>
+
+      <aside class="chat card" aria-label="Chat">
+        <div class="chat-log" id="chatLog"></div>
+        <form id="chatForm" class="chat-form" autocomplete="off">
+          <input id="chatInput" maxlength="100" placeholder="Type your guess here…">
+        </form>
+      </aside>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/scrolldraw.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

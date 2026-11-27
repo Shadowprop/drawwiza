@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""Wiza Draw: a small multiplayer draw-and-guess game server.
+
+Pure Python standard library, no installs needed. Run with:
+    python3 server.py
+then open http://localhost:3000
+
+Transport: the browser receives game events over Server-Sent Events (/events)
+and sends actions with small JSON POSTs (/api/...).
+"""
+import json
+import os
+import queue
+import random
+import re
+import secrets
+import socket
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PUBLIC = os.path.join(HERE, "public")
+PORT = int(os.environ.get("PORT", "3000"))
+
+CHOOSE_TIME = 15      # seconds the drawer gets to pick a word
+TURN_END_TIME = 6     # seconds the "the word was..." screen stays up
+GRACE = 20            # seconds a disconnected player is kept (covers page refreshes)
+MAX_PLAYERS = 12
+AVATAR_COLORS = ["#6C47FF", "#FF8A3D", "#1FB57A", "#2D7FF9", "#E83E8C",
+                 "#FFC94A", "#18B4C9", "#FF4D4D", "#8E6CFF", "#7ED957"]
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def load_words():
+    with open(os.path.join(HERE, "words.txt"), encoding="utf-8") as f:
+        words = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+    return list(dict.fromkeys(w.lower() for w in words))
+
+
+WORDS = load_words()
+LOCK = threading.RLock()   # one lock guards all game state; plenty for an office game
+ROOMS = {}
+
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))  # no packets are sent; this just picks the LAN interface
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "localhost"
+
+
+LAN_URL = f"http://{lan_ip()}:{PORT}"
+
+
+def clean_text(value, limit):
+    text = re.sub(r"[\x00-\x1f\x7f]", "", str(value or ""))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def norm(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def edit_distance(a, b):
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+class Player:
+    def __init__(self, name, color):
+        self.id = secrets.token_hex(8)
+        self.name = name
+        self.color = color
+        self.score = 0
+        self.turn_points = 0
+        self.guessed = False
+        self.q = None
+        self.connected = False
+        self.announced = False
+        self.left_at = time.time()
+
+    def send(self, msg):
+        if self.q is not None:
+            self.q.put(msg)
+
+
+class Room:
+    def __init__(self, code):
+        self.code = code
+        self.players = {}
+        self.host = None
+        self.phase = "lobby"   # lobby -> choosing -> drawing -> turn_end -> ... -> game_over
+        self.rounds = 3
+        self.draw_time = 80
+        self.round = 0
+        self.queue = []
+        self.drawer = None
+        self.word = None
+        self.choices = []
+        self.deadline = None
+        self.strokes = []
+        self.revealed = set()
+        self.hints_given = 0
+        self.used_words = set()
+        self.reason = ""
+
+    # ---------- messaging ----------
+    def broadcast(self, msg, only=None):
+        for p in self.players.values():
+            if only is None or only(p):
+                p.send(msg)
+
+    def system(self, text, kind="system"):
+        self.broadcast({"type": "chat", "kind": kind, "text": text})
+
+    def masked(self):
+        return "".join(c if (not c.isalnum() or i in self.revealed) else "_"
+                       for i, c in enumerate(self.word))
+
+    def snapshot(self, p):
+        show_word = bool(self.word) and (
+            p.id == self.drawer or p.guessed or self.phase == "turn_end")
+        ends_in = max(0, int((self.deadline - time.time()) * 1000)) if self.deadline else None
+        return {
+            "type": "state",
+            "room": self.code,
+            "lanUrl": LAN_URL,
+            "host": self.host,
+            "phase": self.phase,
+            "round": self.round,
+            "rounds": self.rounds,
+            "drawTime": self.draw_time,
+            "drawer": self.drawer,
+            "endsIn": ends_in,
+            "hint": self.masked() if self.word else None,
+            "word": self.word if show_word else None,
+            "choices": self.choices if (self.phase == "choosing" and p.id == self.drawer) else None,
+            "reason": self.reason,
+            "players": [
+                {"id": q.id, "name": q.name, "color": q.color, "score": q.score,
+                 "turnPoints": q.turn_points, "guessed": q.guessed, "connected": q.connected}
+                for q in self.players.values()
+            ],
+        }
+
+    def push_state(self):
+        for p in self.players.values():
+            p.send(self.snapshot(p))
+
+    # ---------- game flow ----------
+    def start_game(self, rounds, draw_time):
+        self.rounds, self.draw_time = rounds, draw_time
+        for p in self.players.values():
+            p.score = 0
+            p.turn_points = 0
+        self.round = 0
+        self.used_words = set()
+        self.system("Game started. Good luck, wizards! 🪄", kind="good")
+        self.next_round()
+
+    def next_round(self):
+        self.round += 1
+        if self.round > self.rounds:
+            return self.end_game()
+        self.queue = list(self.players.keys())
+        self.system(f"Round {self.round} of {self.rounds}")
+        self.next_turn()
+
+    def next_turn(self):
+        while self.queue:
+            pid = self.queue.pop(0)
+            if pid in self.players:
+                return self.begin_choosing(pid)
+        self.next_round()
+
+    def begin_choosing(self, pid):
+        self.phase = "choosing"
+        self.drawer = pid
+        self.word = None
+        self.reason = ""
+        pool = [w for w in WORDS if w not in self.used_words] or WORDS
+        self.choices = random.sample(pool, min(3, len(pool)))
+        self.deadline = time.time() + CHOOSE_TIME
+        self.strokes = []
+        self.revealed = set()
+        self.hints_given = 0
+        for p in self.players.values():
+            p.guessed = False
+            p.turn_points = 0
+        self.broadcast({"type": "clear"})
+        self.push_state()
+
+    def choose(self, word):
+        self.word = word
+        self.used_words.add(word)
+        self.phase = "drawing"
+        self.deadline = time.time() + self.draw_time
+        drawer = self.players.get(self.drawer)
+        self.system(f"{drawer.name if drawer else 'Someone'} is drawing now!")
+        self.push_state()
+
+    def end_turn(self, reason):
+        self.phase = "turn_end"
+        self.reason = reason
+        self.deadline = time.time() + TURN_END_TIME
+        if self.word:
+            self.system(f'{reason} The word was "{self.word}".')
+        self.push_state()
+
+    def end_game(self):
+        self.phase = "game_over"
+        self.deadline = None
+        self.drawer = None
+        self.word = None
+        ranked = sorted(self.players.values(), key=lambda p: -p.score)
+        if ranked:
+            self.system(f"Game over! 🏆 {ranked[0].name} wins with {ranked[0].score} points.", kind="good")
+        self.push_state()
+
+    def to_lobby(self, why):
+        self.phase = "lobby"
+        self.deadline = None
+        self.drawer = None
+        self.word = None
+        self.strokes = []
+        self.round = 0
+        for p in self.players.values():
+            p.guessed = False
+            p.turn_points = 0
+        self.system(why)
+        self.broadcast({"type": "clear"})
+        self.push_state()
+
+    def guessers(self):
+        return [p for pid, p in self.players.items() if pid != self.drawer]
+
+    def check_all_guessed(self):
+        active = [p for p in self.guessers() if p.connected]
+        if active and all(p.guessed for p in active):
+            self.end_turn("Everyone guessed it!")
+            return True
+        return False
+
+    def maybe_hint(self, now):
+        letters = [i for i, c in enumerate(self.word) if c.isalnum()]
+        n_hints = min(3, len(letters) // 3)
+        done = 1 - (self.deadline - now) / self.draw_time
+        changed = False
+        while self.hints_given < n_hints and done >= (self.hints_given + 1) / (n_hints + 1):
+            hidden = [i for i in letters if i not in self.revealed]
+            if len(hidden) <= 1:
+                break
+            self.revealed.add(random.choice(hidden))
+            self.hints_given += 1
+            changed = True
+        if changed:
+            self.push_state()
+
+    def remove(self, pid):
+        p = self.players.pop(pid)
+        if p.q is not None:
+            p.q.put(None)
+        self.system(f"{p.name} left the room", kind="leave")
+        if self.host == pid:
+            self.host = next(iter(self.players), None)
+        if pid == self.drawer and self.phase in ("choosing", "drawing"):
+            self.end_turn(f"{p.name} left while drawing.")
+        elif self.phase == "drawing":
+            self.check_all_guessed()
+        self.push_state()
+
+    def tick(self):
+        now = time.time()
+        for pid, p in list(self.players.items()):
+            if not p.connected and now - p.left_at > GRACE:
+                self.remove(pid)
+        if self.phase not in ("lobby", "game_over") and len(self.players) < 2:
+            return self.to_lobby("Not enough players, so we're back in the lobby.")
+        if self.deadline is None:
+            return
+        if self.phase == "choosing" and now >= self.deadline:
+            self.choose(random.choice(self.choices))
+        elif self.phase == "drawing":
+            if now >= self.deadline:
+                self.end_turn("Time's up!")
+            else:
+                self.maybe_hint(now)
+        elif self.phase == "turn_end" and now >= self.deadline:
+            self.next_turn()
+
+
+# ---------- actions (called with LOCK held; return an error string or None) ----------
+
+def act_start(room, p, data):
+    if p.id != room.host:
+        return "Only the host can start the game"
+    if room.phase not in ("lobby", "game_over"):
+        return "The game is already running"
+    if len(room.players) < 2:
+        return "You need at least 2 players"
+    try:
+        rounds = max(1, min(10, int(data.get("rounds", room.rounds))))
+        draw_time = max(30, min(180, int(data.get("drawTime", room.draw_time))))
+    except (TypeError, ValueError):
+        return "Bad settings"
+    room.start_game(rounds, draw_time)
+
+
+def act_choose(room, p, data):
+    if room.phase != "choosing" or p.id != room.drawer:
+        return "Not your turn to choose"
+    word = data.get("word")
+    if word not in room.choices:
+        return "Pick one of the offered words"
+    room.choose(word)
+
+
+def valid_op(o):
+    if not (isinstance(o, list) and len(o) == 7):
+        return False
+    sid, x0, y0, x1, y1, color, width = o
+    nums = (x0, y0, x1, y1, width)
+    return (isinstance(sid, int) and all(isinstance(n, (int, float)) for n in nums)
+            and isinstance(color, str) and COLOR_RE.match(color) and 1 <= width <= 60
+            and all(-50 <= n <= 850 for n in (x0, y0, x1, y1)))
+
+
+def act_draw(room, p, data):
+    if room.phase != "drawing" or p.id != room.drawer:
+        return "You're not drawing"
+    ops = [o for o in (data.get("ops") or [])[:500] if valid_op(o)]
+    if not ops or len(room.strokes) > 40000:
+        return None
+    room.strokes.extend(ops)
+    room.broadcast({"type": "draw", "ops": ops}, only=lambda q: q.id != p.id)
+
+
+def act_undo(room, p, data):
+    if room.phase != "drawing" or p.id != room.drawer:
+        return "You're not drawing"
+    if room.strokes:
+        sid = room.strokes[-1][0]
+        room.strokes = [o for o in room.strokes if o[0] != sid]
+        room.broadcast({"type": "strokes", "ops": room.strokes})
+
+
+def act_clear(room, p, data):
+    if room.phase != "drawing" or p.id != room.drawer:
+        return "You're not drawing"
+    room.strokes = []
+    room.broadcast({"type": "clear"})
+
+
+def act_chat(room, p, data):
+    text = clean_text(data.get("text"), 100)
+    if not text:
+        return None
+    if room.phase == "drawing" and room.word:
+        in_the_know = lambda q: q.id == room.drawer or q.guessed
+        if in_the_know(p):
+            # Players who already know the word only chat among themselves.
+            room.broadcast({"type": "chat", "kind": "secret", "name": p.name, "color": p.color,
+                            "text": text}, only=in_the_know)
+            return None
+        guess, answer = norm(text), norm(room.word)
+        if guess == answer:
+            remaining = max(0.0, room.deadline - time.time())
+            pts = 50 + int(round(450 * remaining / room.draw_time))
+            p.score += pts
+            p.turn_points = pts
+            p.guessed = True
+            drawer = room.players.get(room.drawer)
+            if drawer:
+                bonus = 25 + pts // 4
+                drawer.score += bonus
+                drawer.turn_points += bonus
+            room.system(f"{p.name} guessed the word! ✨", kind="correct")
+            if not room.check_all_guessed():
+                room.push_state()
+            return None
+        room.broadcast({"type": "chat", "kind": "msg", "name": p.name, "color": p.color, "text": text})
+        if len(answer) >= 4 and edit_distance(guess, answer) == 1:
+            p.send({"type": "chat", "kind": "close", "text": f"“{text}” is close!"})
+        return None
+    room.broadcast({"type": "chat", "kind": "msg", "name": p.name, "color": p.color, "text": text})
+
+
+ACTIONS = {"start": act_start, "choose": act_choose, "draw": act_draw,
+           "undo": act_undo, "clear": act_clear, "chat": act_chat}
+
+
+def api_join(data):
+    name = clean_text(data.get("name"), 20)
+    if not name:
+        return 400, {"error": "Pick a name first"}
+    code = clean_text(data.get("room"), 8).upper()
+    with LOCK:
+        if code:
+            room = ROOMS.get(code)
+            if not room:
+                return 404, {"error": f"No room with code {code}"}
+        else:
+            code = "".join(random.choice(CODE_ALPHABET) for _ in range(5))
+            while code in ROOMS:
+                code = "".join(random.choice(CODE_ALPHABET) for _ in range(5))
+            room = ROOMS[code] = Room(code)
+        pid = data.get("pid")
+        if isinstance(pid, str) and pid in room.players:
+            p = room.players[pid]
+            p.name = name
+        else:
+            if len(room.players) >= MAX_PLAYERS:
+                return 403, {"error": "That room is full"}
+            used = {q.color for q in room.players.values()}
+            color = next((c for c in AVATAR_COLORS if c not in used), random.choice(AVATAR_COLORS))
+            p = Player(name, color)
+            room.players[p.id] = p
+            if not room.host:
+                room.host = p.id
+        return 200, {"room": code, "pid": p.id}
+
+
+MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
+        ".png": "image/png", ".ico": "image/x-icon"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/events":
+            return self.events(parse_qs(url.query))
+        path = "/index.html" if url.path == "/" else url.path
+        full = os.path.normpath(os.path.join(PUBLIC, path.lstrip("/")))
+        if not full.startswith(PUBLIC + os.sep) or not os.path.isfile(full):
+            return self.send_json(404, {"error": "Not found"})
+        with open(full, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", MIME.get(os.path.splitext(full)[1], "application/octet-stream"))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            data = json.loads(self.rfile.read(min(length, 200_000)) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError
+        except (ValueError, json.JSONDecodeError):
+            return self.send_json(400, {"error": "Bad request"})
+        if url.path == "/api/join":
+            return self.send_json(*api_join(data))
+        fn = ACTIONS.get(url.path.rsplit("/", 1)[-1]) if url.path.startswith("/api/") else None
+        if not fn:
+            return self.send_json(404, {"error": "Not found"})
+        with LOCK:
+            room = ROOMS.get(str(data.get("room", "")).upper())
+            p = room.players.get(data.get("pid")) if room else None
+            err = fn(room, p, data) if p else "You're not in this room"
+        if err:
+            self.send_json(404 if not p else 400, {"error": err})
+        else:
+            self.send_json(200, {"ok": True})
+
+    def events(self, qs):
+        code = qs.get("room", [""])[0].upper()
+        pid = qs.get("pid", [""])[0]
+        q = queue.Queue()
+        with LOCK:
+            room = ROOMS.get(code)
+            p = room.players.get(pid) if room else None
+            if p:
+                if p.q is not None:
+                    p.q.put(None)  # end any older stream for this player
+                first = not p.announced
+                p.q, p.connected, p.announced = q, True, True
+                q.put({"type": "strokes", "ops": room.strokes})
+                if first:
+                    room.system(f"{p.name} joined the room", kind="join")
+                room.push_state()
+        if not p:
+            return self.send_json(404, {"error": "Not in room"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            self.wfile.write(b"retry: 2000\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                if msg is None:
+                    break
+                self.wfile.write(b"data: " + json.dumps(msg).encode() + b"\n\n")
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            with LOCK:
+                if p.q is q:
+                    p.q, p.connected, p.left_at = None, False, time.time()
+                    if p.id in room.players:
+                        room.push_state()
+
+
+def ticker():
+    while True:
+        time.sleep(0.5)
+        with LOCK:
+            for code, room in list(ROOMS.items()):
+                try:
+                    room.tick()
+                except Exception:
+                    traceback.print_exc()
+                if not room.players:
+                    del ROOMS[code]
+
+
+def main():
+    threading.Thread(target=ticker, daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server.daemon_threads = True
+    print(f"🪄 Wiza Draw is running with {len(WORDS)} words")
+    print(f"   On this computer:  http://localhost:{PORT}")
+    print(f"   For teammates on the same network:  {LAN_URL}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nBye!")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,149 @@
+# Wiza Draw word list: one word or phrase per line. Lines starting with # are ignored.
+
+# --- Wiza & prospecting ---
+prospect
+lead
+pipeline
+quota
+cold call
+cold email
+inbox
+email
+phone number
+linkedin
+chrome extension
+spreadsheet
+database
+contact list
+org chart
+business card
+funnel
+magnet
+target
+bullseye
+handshake
+contract
+signature
+demo
+dashboard
+bar chart
+pie chart
+magnifying glass
+megaphone
+gong
+money bag
+piggy bank
+dollar
+rocket
+unicorn
+trophy
+podium
+headset
+voicemail
+envelope
+paper plane
+mailbox
+stamp
+at sign
+hashtag
+
+# --- wizards (wiza... wizard, get it?) ---
+wizard
+wizard hat
+magic wand
+crystal ball
+spellbook
+potion
+cauldron
+owl
+broomstick
+dragon
+castle
+rabbit in a hat
+shooting star
+
+# --- office & startup life ---
+laptop
+keyboard
+computer mouse
+wifi
+coffee
+coffee mug
+whiteboard
+sticky note
+calendar
+meeting
+video call
+standup
+deadline
+hourglass
+alarm clock
+office chair
+desk
+plant
+cactus
+ping pong
+pizza
+donut
+taco
+sandwich
+robot
+cloud
+server
+bug
+lightbulb
+brain
+battery
+thumbs up
+high five
+light switch
+stapler
+paperclip
+scissors
+backpack
+
+# --- everyday ---
+dog
+cat
+fish
+bird
+elephant
+giraffe
+snake
+spider
+octopus
+penguin
+apple
+banana
+ice cream
+birthday cake
+house
+bridge
+tree
+flower
+mountain
+beach
+volcano
+rainbow
+sun
+moon
+snowman
+airplane
+car
+bicycle
+train
+boat
+guitar
+headphones
+camera
+television
+book
+pencil
+umbrella
+glasses
+hat
+shoe
+key
+lock
+ladder
+toothbrush

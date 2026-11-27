@@ -1,0 +1,434 @@
+// Wiza Draw client
+const $ = (sel) => document.querySelector(sel);
+const W = 800, H = 600;
+const COLORS = [
+  '#000000', '#4B4B4B', '#9A9A9A', '#FFFFFF', '#6C47FF', '#3B1FB5', '#2D7FF9', '#18B4C9',
+  '#1FB57A', '#7ED957', '#FFC94A', '#FF8A3D', '#FF4D4D', '#E83E8C', '#A0522D', '#F2C6A0',
+];
+const SIZES = [4, 10, 20, 36];
+const ICONS = {
+  eraser: '<svg viewBox="0 0 24 24"><path d="M16 3l5 5-10 10H6l-3-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 10l5 5M6 18h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10a6 6 0 010 12h-3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  hand: '<svg viewBox="0 0 24 24"><path d="M9 11V5a1.5 1.5 0 013 0v5m0-1V4a1.5 1.5 0 013 0v6m0-2a1.5 1.5 0 013 0v6a7 7 0 01-7 7h-1a6 6 0 01-4.6-2.2L3.6 15a1.6 1.6 0 012.4-2L9 15v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+const S = {
+  room: null, pid: null, name: '', state: null, es: null,
+  endsAt: 0, overlayKey: '', settings: { rounds: 3, drawTime: 80 },
+  tool: { color: '#000000', size: 10, eraser: false },
+  strokeId: 0, pending: [], flushing: false, drawing: false, last: null,
+};
+
+const store = {
+  get(area, k) { try { return window[area].getItem(k); } catch { return null; } },
+  set(area, k, v) { try { window[area].setItem(k, v); } catch { /* storage unavailable */ } },
+};
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let toastTimer;
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), 2500);
+}
+
+async function post(path, body) {
+  const r = await fetch('/api/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  return j;
+}
+const api = (path, body = {}) => post(path, { room: S.room, pid: S.pid, ...body });
+
+/* ---------------- landing / joining ---------------- */
+const params = new URLSearchParams(location.search);
+const urlRoom = (params.get('room') || '').toUpperCase();
+$('#nameInput').value = store.get('localStorage', 'wd:name') || '';
+if (urlRoom) {
+  $('#codeInput').value = urlRoom;
+  $('#joinBtn').classList.add('primary');
+  $('#createBtn').classList.remove('primary');
+}
+
+async function enter(code) {
+  const name = $('#nameInput').value.trim();
+  $('#landingError').textContent = '';
+  if (!name) {
+    $('#landingError').textContent = 'Pick a name first';
+    $('#nameInput').focus();
+    return;
+  }
+  store.set('localStorage', 'wd:name', name);
+  try {
+    const pid = code ? store.get('sessionStorage', 'wd:pid:' + code) : null;
+    const res = await post('join', { room: code, name, pid });
+    S.room = res.room; S.pid = res.pid; S.name = name;
+    store.set('sessionStorage', 'wd:pid:' + S.room, S.pid);
+    history.replaceState(null, '', '?room=' + S.room);
+    $('#landing').classList.add('hidden');
+    $('#game').classList.remove('hidden');
+    connect();
+  } catch (err) {
+    showLanding(err.message);
+  }
+}
+
+function showLanding(error) {
+  S.es?.close();
+  $('#game').classList.add('hidden');
+  $('#landing').classList.remove('hidden');
+  $('#landingError').textContent = error || '';
+}
+
+$('#createBtn').onclick = () => enter('');
+$('#joinBtn').onclick = () => enter($('#codeInput').value.trim().toUpperCase());
+$('#codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#joinBtn').click(); });
+$('#nameInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') (urlRoom ? $('#joinBtn') : $('#createBtn')).click();
+});
+
+// Refreshing the page puts you straight back in your room.
+if (urlRoom && store.get('sessionStorage', 'wd:pid:' + urlRoom) && $('#nameInput').value) enter(urlRoom);
+else $('#nameInput').focus();
+
+let retries = 0;
+function connect() {
+  S.es?.close();
+  const es = (S.es = new EventSource(`/events?room=${encodeURIComponent(S.room)}&pid=${encodeURIComponent(S.pid)}`));
+  es.onopen = () => { retries = 0; };
+  es.onmessage = (e) => handle(JSON.parse(e.data));
+  es.onerror = async () => {
+    if (es.readyState !== EventSource.CLOSED) return; // browser is retrying by itself
+    if (++retries > 5) return showLanding('Lost connection to the room.');
+    toast('Reconnecting…');
+    await sleep(1000 * retries);
+    try {
+      const res = await post('join', { room: S.room, name: S.name, pid: S.pid });
+      S.pid = res.pid;
+      store.set('sessionStorage', 'wd:pid:' + S.room, S.pid);
+      connect();
+    } catch (err) {
+      showLanding(err.message);
+    }
+  };
+}
+
+/* ---------------- incoming events ---------------- */
+function handle(m) {
+  switch (m.type) {
+    case 'state':
+      S.state = m;
+      S.endsAt = m.endsIn != null ? performance.now() + m.endsIn : 0;
+      render();
+      break;
+    case 'chat': addChat(m); break;
+    case 'draw': m.ops.forEach(drawOp); break;
+    case 'strokes': resetCanvas(); m.ops.forEach(drawOp); break;
+    case 'clear': resetCanvas(); break;
+  }
+}
+
+/* ---------------- canvas ---------------- */
+const canvas = $('#board');
+const ctx = canvas.getContext('2d');
+function resetCanvas() { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); }
+function drawOp([, x0, y0, x1, y1, color, width]) {
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+}
+resetCanvas();
+
+const canDraw = () => S.state?.phase === 'drawing' && S.state.drawer === S.pid;
+function pos(e) {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height].map((v) => Math.round(v * 10) / 10);
+}
+function addSeg(a, b) {
+  const op = [S.strokeId, a[0], a[1], b[0], b[1], S.tool.eraser ? '#FFFFFF' : S.tool.color, S.tool.size];
+  drawOp(op);
+  S.pending.push(op);
+}
+// Input: mouse, trackpad, pen and touchscreens. Pointer events cover all of them;
+// raw touch events are a fallback for browsers without pointer events.
+function startStroke(pt) {
+  if (!canDraw()) return false;
+  S.drawing = true; S.strokeId++;
+  const p = pos(pt); S.last = p; addSeg(p, p);
+  return true;
+}
+function moveStroke(pts) {
+  if (!S.drawing) return;
+  for (const pt of pts) { const p = pos(pt); addSeg(S.last, p); S.last = p; }
+}
+const stop = () => { S.drawing = false; S.pointerId = null; };
+
+if (window.PointerEvent) {
+  canvas.addEventListener('pointerdown', (e) => {
+    if (S.drawing || (e.pointerType === 'mouse' && e.button !== 0)) return; // one finger at a time
+    if (!startStroke(e)) return;
+    e.preventDefault();
+    S.pointerId = e.pointerId;
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* not supported */ }
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== S.pointerId) return;
+    e.preventDefault();
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    moveStroke(evs.length ? evs : [e]);
+  });
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(t, (e) => { if (e.pointerId === S.pointerId) stop(); });
+  }
+}
+
+// Stop the page from scrolling, zooming or showing callouts while drawing with a finger.
+const touchOpts = { passive: false };
+canvas.addEventListener('touchstart', (e) => {
+  if (!canDraw()) return;
+  e.preventDefault();
+  if (!window.PointerEvent && !S.drawing) startStroke(e.changedTouches[0]);
+}, touchOpts);
+canvas.addEventListener('touchmove', (e) => {
+  if (!canDraw()) return;
+  e.preventDefault();
+  if (!window.PointerEvent) moveStroke([...e.changedTouches]);
+}, touchOpts);
+canvas.addEventListener('touchend', () => { if (!window.PointerEvent) stop(); });
+canvas.addEventListener('touchcancel', () => { if (!window.PointerEvent) stop(); });
+canvas.addEventListener('contextmenu', (e) => { if (canDraw()) e.preventDefault(); });
+// Touch mode: for touchscreens the browser only reports as scroll gestures.
+S.touchMode = store.get('localStorage', 'wd:touchMode') === '1';
+window.ScrollDraw(canvas, {
+  active: () => S.touchMode && canDraw() && S.pointerId == null,
+  start: (x, y) => startStroke({ clientX: x, clientY: y }),
+  move: (x, y) => moveStroke([{ clientX: x, clientY: y }]),
+  end: stop,
+});
+
+// Trackpad-style pan / pinch gestures over the canvas shouldn't move or zoom the page.
+canvas.addEventListener('wheel', (e) => { if (canDraw() || e.ctrlKey) e.preventDefault(); }, touchOpts);
+for (const t of ['gesturestart', 'gesturechange', 'gestureend']) {
+  document.addEventListener(t, (e) => e.preventDefault(), touchOpts); // Safari pinch-zoom
+}
+
+// Send strokes in small batches, one request at a time so they arrive in order.
+async function flush() {
+  if (S.flushing || !S.pending.length) return;
+  S.flushing = true;
+  const ops = S.pending; S.pending = [];
+  try { await api('draw', { ops }); } catch { /* turn may have ended */ }
+  S.flushing = false;
+}
+setInterval(flush, 50);
+async function settle() { while (S.flushing) await sleep(15); await flush(); }
+
+async function undo() { await settle(); api('undo').catch(() => {}); }
+async function clearBoard() { S.pending = []; await settle(); resetCanvas(); api('clear').catch(() => {}); }
+document.addEventListener('keydown', (e) => {
+  if (canDraw() && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+});
+
+function buildToolbar() {
+  const tb = $('#toolbar');
+  tb.innerHTML = `
+    <div class="swatches">${COLORS.map((c) => `<button class="swatch" data-color="${c}" style="background:${c}" aria-label="Color ${c}"></button>`).join('')}</div>
+    <div class="sizes">${SIZES.map((s) => `<button class="tool" data-size="${s}" aria-label="Brush size ${s}"><span class="dot" style="width:${Math.min(s, 26)}px;height:${Math.min(s, 26)}px"></span></button>`).join('')}</div>
+    <div class="tools">
+      <button class="tool touch-toggle" data-act="touch" title="Touch mode: draw with your finger on the touchscreen">${ICONS.hand}<span>Touch</span></button>
+      <button class="tool" data-act="eraser" title="Eraser">${ICONS.eraser}</button>
+      <button class="tool" data-act="undo" title="Undo (Ctrl/⌘+Z)">${ICONS.undo}</button>
+      <button class="tool danger" data-act="clear" title="Clear canvas">${ICONS.trash}</button>
+    </div>`;
+  tb.onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.color) { S.tool.color = b.dataset.color; S.tool.eraser = false; }
+    if (b.dataset.size) S.tool.size = +b.dataset.size;
+    if (b.dataset.act === 'eraser') S.tool.eraser = !S.tool.eraser;
+    if (b.dataset.act === 'touch') {
+      S.touchMode = !S.touchMode;
+      store.set('localStorage', 'wd:touchMode', S.touchMode ? '1' : '0');
+      toast(S.touchMode ? 'Touch mode on: drag your finger on the canvas to draw' : 'Touch mode off');
+    }
+    if (b.dataset.act === 'undo') undo();
+    if (b.dataset.act === 'clear') clearBoard();
+    syncToolbar();
+  };
+  syncToolbar();
+}
+function syncToolbar() {
+  document.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', !S.tool.eraser && b.dataset.color === S.tool.color));
+  document.querySelectorAll('[data-size]').forEach((b) => b.classList.toggle('active', +b.dataset.size === S.tool.size));
+  document.querySelector('[data-act="eraser"]').classList.toggle('active', S.tool.eraser);
+  document.querySelector('[data-act="touch"]').classList.toggle('active', !!S.touchMode);
+}
+buildToolbar();
+
+/* ---------------- rendering ---------------- */
+const playerName = (id) => S.state.players.find((p) => p.id === id)?.name || 'Someone';
+
+function render() {
+  const st = S.state;
+  const me = st.players.find((p) => p.id === S.pid) || {};
+  const isDrawer = st.drawer === S.pid;
+  const playing = !['lobby', 'game_over'].includes(st.phase);
+
+  $('#roundInfo').textContent = playing ? `Round ${st.round} of ${st.rounds}` : st.phase === 'lobby' ? 'Lobby' : 'Game over';
+
+  // Word / hint
+  const hint = $('#wordHint');
+  if (st.phase === 'drawing') {
+    if (st.word) hint.innerHTML = `<span class="label">${isDrawer ? 'Draw this:' : 'You got it:'}</span>${esc(st.word.toUpperCase())}`;
+    else hint.innerHTML = `${esc(st.hint.split('').join(' '))}<small>${st.hint.replace(/[^_A-Za-z0-9]/g, '').length} letters</small>`;
+  } else if (st.phase === 'choosing') {
+    hint.innerHTML = `<span class="label">${isDrawer ? 'Pick a word to draw' : `${esc(playerName(st.drawer))} is choosing a word…`}</span>`;
+  } else if (st.phase === 'turn_end' && st.word) {
+    hint.innerHTML = `<span class="label">The word was</span>${esc(st.word.toUpperCase())}`;
+  } else hint.innerHTML = '';
+
+  // Players
+  const ranked = [...st.players].sort((a, b) => b.score - a.score);
+  const rankOf = new Map(ranked.map((p, i) => [p.id, i + 1]));
+  $('#players').innerHTML = st.players.map((p) => `
+    <div class="player ${p.id === S.pid ? 'me' : ''} ${p.guessed ? 'guessed' : ''} ${p.connected ? '' : 'away'}">
+      <span class="rank">#${rankOf.get(p.id)}</span>
+      <span class="avatar" style="background:${p.color}">${esc(p.name[0]?.toUpperCase())}
+        ${p.id === st.drawer && playing ? '<span class="badge" title="Drawing">✏️</span>' : p.id === st.host ? '<span class="badge" title="Host">👑</span>' : ''}
+      </span>
+      <span class="info">
+        <div class="name">${esc(p.name)} ${p.id === S.pid ? '<em>(you)</em>' : ''}</div>
+        <div class="score">${p.score} pts</div>
+      </span>
+    </div>`).join('');
+
+  // Toolbar + canvas cursor
+  $('#toolbar').classList.toggle('hidden', !(isDrawer && st.phase === 'drawing'));
+  canvas.classList.toggle('can-draw', canDraw());
+
+  // Chat input hint
+  const input = $('#chatInput');
+  input.placeholder = st.phase === 'drawing'
+    ? (isDrawer ? 'Chat with players who guessed it…' : me.guessed ? 'You got it! Chat with the others who did…' : 'Type your guess here…')
+    : 'Say hi to the team…';
+
+  renderOverlay(st, isDrawer);
+}
+
+function inviteLink() {
+  const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
+  return `${local ? S.state.lanUrl : location.origin}/?room=${S.state.room}`;
+}
+async function copyInvite() {
+  const link = inviteLink();
+  try { await navigator.clipboard.writeText(link); toast('Invite link copied!'); } catch { prompt('Copy this invite link:', link); }
+}
+$('#inviteBtn').onclick = copyInvite;
+
+function renderOverlay(st, isDrawer) {
+  const ov = $('#overlay');
+  const isHost = st.host === S.pid;
+  const key = [st.phase, st.host, isHost, st.players.length, st.drawer, st.round, (st.choices || []).join(), st.word].join('|');
+  if (key === S.overlayKey) return;
+  S.overlayKey = key;
+
+  if (st.phase === 'drawing') { ov.classList.add('hidden'); return; }
+  ov.classList.remove('hidden');
+  let html = '';
+
+  if (st.phase === 'lobby') {
+    const enough = st.players.length >= 2;
+    const opt = (vals, cur, fmt) => vals.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${fmt(v)}</option>`).join('');
+    html = `
+      <div class="panel">
+        <h2>Room <span class="code">${esc(st.room)}</span></h2>
+        <p>Invite your teammates with this link:</p>
+        <div class="invite"><input readonly value="${esc(inviteLink())}"><button class="btn gold" data-act="copy">Copy</button></div>
+        ${isHost ? `
+          <div class="settings">
+            <label>Rounds<select id="setRounds">${opt([1, 2, 3, 4, 5, 6], S.settings.rounds, (v) => v)}</select></label>
+            <label>Draw time<select id="setTime">${opt([45, 60, 80, 100, 120, 150], S.settings.drawTime, (v) => v + ' seconds')}</select></label>
+          </div>
+          <button class="btn primary" data-act="start" ${enough ? '' : 'disabled'}>Start game</button>
+          <p style="margin-top:12px">${enough ? `${st.players.length} players ready` : 'Waiting for at least one more player…'}</p>`
+        : `<p>Waiting for ${esc(playerName(st.host))} to start the game…</p>`}
+      </div>`;
+  } else if (st.phase === 'choosing') {
+    html = isDrawer
+      ? `<div class="panel"><h2>Your turn to draw!</h2><p>Choose a word:</p>
+           <div class="choices">${st.choices.map((w) => `<button class="btn gold" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div></div>`
+      : `<div class="panel"><h2>${esc(playerName(st.drawer))} is choosing a word…</h2><p>Get your guessing fingers ready. 🪄</p></div>`;
+  } else if (st.phase === 'turn_end') {
+    const rows = [...st.players].sort((a, b) => b.turnPoints - a.turnPoints)
+      .map((p) => `<li><span>${esc(p.name)}</span><span class="${p.turnPoints ? 'plus' : 'zero'}">+${p.turnPoints}</span></li>`).join('');
+    html = `<div class="panel"><p>${esc(st.reason)}</p><h2>The word was <span class="big-word">${esc(st.word || '…')}</span></h2>
+            <ul class="results">${rows}</ul></div>`;
+  } else if (st.phase === 'game_over') {
+    const ranked = [...st.players].sort((a, b) => b.score - a.score);
+    const medal = ['🥇', '🥈', '🥉'];
+    const podiumOrder = [1, 0, 2].filter((i) => ranked[i]);
+    html = `
+      <div class="panel">
+        <h2>Game over!</h2>
+        <div class="podium">${podiumOrder.map((i) => `<div class="p${i + 1}"><span>${medal[i]}</span>${esc(ranked[i].name)}<small>${ranked[i].score} pts</small></div>`).join('')}</div>
+        ${isHost ? `<button class="btn gold" data-act="start" ${st.players.length >= 2 ? '' : 'disabled'}>Play again</button>`
+        : `<p>Waiting for ${esc(playerName(st.host))} to start another game…</p>`}
+      </div>`;
+  }
+  ov.innerHTML = html;
+}
+
+$('#overlay').addEventListener('change', (e) => {
+  if (e.target.id === 'setRounds') S.settings.rounds = +e.target.value;
+  if (e.target.id === 'setTime') S.settings.drawTime = +e.target.value;
+});
+$('#overlay').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  try {
+    if (b.dataset.act === 'copy') return copyInvite();
+    if (b.dataset.act === 'start') { b.disabled = true; await api('start', S.settings); }
+    if (b.dataset.word) {
+      document.querySelectorAll('[data-word]').forEach((x) => (x.disabled = true));
+      await api('choose', { word: b.dataset.word });
+    }
+  } catch (err) { toast(err.message); b.disabled = false; }
+});
+
+/* ---------------- chat ---------------- */
+function addChat(m) {
+  const log = $('#chatLog');
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const div = document.createElement('div');
+  div.className = 'msg ' + m.kind;
+  if (m.name) {
+    const b = document.createElement('b');
+    b.textContent = m.name + ': ';
+    if (m.color && m.kind === 'msg') b.style.color = m.color;
+    div.append(b);
+  }
+  div.append(document.createTextNode(m.text));
+  log.append(div);
+  while (log.children.length > 200) log.firstChild.remove();
+  if (nearBottom) log.scrollTop = log.scrollHeight;
+}
+$('#chatForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('#chatInput');
+  const text = input.value.trim();
+  input.value = '';
+  if (text) api('chat', { text }).catch((err) => toast(err.message));
+});
+
+/* ---------------- timer ---------------- */
+setInterval(() => {
+  const st = S.state;
+  const secs = S.endsAt ? Math.max(0, Math.ceil((S.endsAt - performance.now()) / 1000)) : null;
+  $('#timerText').textContent = secs ?? '–';
+  $('#timer').classList.toggle('urgent', st?.phase === 'drawing' && secs !== null && secs <= 10);
+}, 200);
