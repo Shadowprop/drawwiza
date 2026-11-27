@@ -28,7 +28,7 @@ PORT = int(os.environ.get("PORT", "3000"))
 CHOOSE_TIME = 15      # seconds the drawer gets to pick a word
 TURN_END_TIME = 6     # seconds the "the word was..." screen stays up
 GRACE = 20            # seconds a disconnected player is kept (covers page refreshes)
-MAX_PLAYERS = 12
+MAX_PLAYERS = 30
 AVATAR_COLORS = ["#6C47FF", "#FF8A3D", "#1FB57A", "#2D7FF9", "#E83E8C",
                  "#FFC94A", "#18B4C9", "#FF4D4D", "#8E6CFF", "#7ED957"]
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
