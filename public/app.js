@@ -10,6 +10,8 @@ const ICONS = {
   eraser: '<svg viewBox="0 0 24 24"><path d="M16 3l5 5-10 10H6l-3-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 10l5 5M6 18h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10a6 6 0 010 12h-3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   hand: '<svg viewBox="0 0 24 24"><path d="M9 11V5a1.5 1.5 0 013 0v5m0-1V4a1.5 1.5 0 013 0v6m0-2a1.5 1.5 0 013 0v6a7 7 0 01-7 7h-1a6 6 0 01-4.6-2.2L3.6 15a1.6 1.6 0 012.4-2L9 15v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  soundOn: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 8.5a5 5 0 010 7M18.5 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  soundOff: '<svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   arrow: '<svg viewBox="0 0 24 24"><path d="M5 19L19 5M10 5h9v9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
@@ -126,6 +128,7 @@ function connect() {
 function handle(m) {
   switch (m.type) {
     case 'state':
+      playStateSounds(S.state, m);
       S.state = m;
       S.endsAt = m.endsIn != null ? performance.now() + m.endsIn : 0;
       render();
@@ -144,6 +147,32 @@ function handle(m) {
     }
   }
 }
+
+/* ---------------- sound effects ---------------- */
+// Sounds for moments in the game, worked out from how the state changed.
+function playStateSounds(prev, next) {
+  if (!prev) return;
+  const changed = prev.phase !== next.phase || prev.drawer !== next.drawer;
+  if (!changed) return;
+  if (next.phase === 'choosing' && next.drawer === S.pid) Sfx.play('yourTurn');
+  else if (next.phase === 'drawing' && prev.phase !== 'drawing' && next.drawer !== S.pid) Sfx.play('drawStart');
+  else if (next.phase === 'turn_end' && prev.phase === 'drawing') {
+    Sfx.play(/^Time/.test(next.reason || '') ? 'timeUp' : 'allGuessed');
+  } else if (next.phase === 'game_over' && prev.phase !== 'game_over') Sfx.play('gameOver');
+}
+function chatSound(m) {
+  if (m.kind === 'correct') Sfx.play(m.pid === S.pid ? 'correct' : 'otherCorrect');
+  else if (m.kind === 'close') Sfx.play('close');
+  else if (m.kind === 'join') Sfx.play('join');
+}
+function syncMute() {
+  const b = $('#muteBtn');
+  b.innerHTML = Sfx.muted ? ICONS.soundOff : ICONS.soundOn;
+  b.setAttribute('aria-label', Sfx.muted ? 'Turn sounds on' : 'Mute sounds');
+  b.title = Sfx.muted ? 'Turn sounds on' : 'Mute sounds';
+}
+$('#muteBtn').onclick = () => { Sfx.toggle(); syncMute(); };
+syncMute();
 
 /* ---------------- canvas ---------------- */
 const canvas = $('#board');
@@ -485,6 +514,7 @@ function addChat(m) {
   }
   div.append(document.createTextNode(m.text));
   log.append(div);
+  chatSound(m);
   while (log.children.length > 200) log.firstChild.remove();
   if (nearBottom) log.scrollTop = log.scrollHeight;
 }
@@ -502,4 +532,8 @@ setInterval(() => {
   const secs = S.endsAt ? Math.max(0, Math.ceil((S.endsAt - performance.now()) / 1000)) : null;
   $('#timerText').textContent = secs ?? '–';
   $('#timer').classList.toggle('urgent', st?.phase === 'drawing' && secs !== null && secs <= 10);
+  // Tick each of the last 5 seconds of a drawing turn.
+  if (st?.phase === 'drawing' && secs !== null && secs >= 1 && secs <= 5 && secs !== lastTick) Sfx.play('tick');
+  lastTick = secs;
 }, 200);
+let lastTick = null;

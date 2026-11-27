@@ -115,6 +115,9 @@ input, select { font: inherit; color: inherit; }
   touch-action: none; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
 }
+.icon-btn { display: grid; place-items: center; padding: 6px 8px; }
+.icon-btn svg { width: 20px; height: 20px; display: block; }
+
 /* Word difficulty: easy / medium / hard */
 .lvl { display: inline-block; font-size: 12px; font-weight: 900; letter-spacing: .3px; padding: 3px 9px; border-radius: 999px; background: var(--green-soft); color: #0E7A50; white-space: nowrap; vertical-align: middle; }
 .lvl-medium .lvl, .lvl.lvl-medium { background: var(--amber-soft); color: #8A5A00; }

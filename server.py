@@ -415,7 +415,7 @@ def act_chat(room, p, data):
                 bonus = int(round((25 + base / 4) * mult))
                 drawer.score += bonus
                 drawer.turn_points += bonus
-            room.system(f"{p.name} guessed the word! ✨", kind="correct")
+            room.broadcast({"type": "chat", "kind": "correct", "pid": p.id, "text": f"{p.name} guessed the word! ✨"})
             if not room.check_all_guessed():
                 room.push_state()
             return None
