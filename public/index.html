@@ -66,6 +66,8 @@
           <canvas id="board" width="800" height="600"></canvas>
           <canvas id="preview" width="800" height="600" aria-hidden="true"></canvas>
           <div class="drawer-tag hidden" id="drawerTag" aria-live="polite"></div>
+          <div class="blind-note" aria-live="polite">🙈 You’re drawing blind!<small>Keep going. Everyone else can see it.</small></div>
+          <div class="fog-note" id="fogNote" aria-live="polite"></div>
           <div class="overlay hidden" id="overlay"></div>
         </div>
         <div class="toolbar card hidden" id="toolbar"></div>
@@ -73,6 +75,13 @@
 
       <aside class="chat card" aria-label="Chat">
         <div class="chat-log" id="chatLog"></div>
+        <div class="shop hidden" id="shop" aria-label="Sabotage shop">
+          <span class="shop-label">Shop</span>
+          <button class="shop-btn" data-item="hint" data-desc="Reveal one more letter, just for you">🔍 Hint <b>100</b></button>
+          <button class="shop-btn" data-item="fog" data-desc="Blur a rival's screen for 6 seconds">🌫️ Fog <b>150</b></button>
+          <button class="shop-btn" data-item="freeze" data-desc="Stop a rival guessing for 8 seconds">🧊 Freeze <b>200</b></button>
+          <div class="shop-targets hidden" id="shopTargets"></div>
+        </div>
         <form id="chatForm" class="chat-form" autocomplete="off">
           <input id="chatInput" maxlength="100" placeholder="Type your guess here…">
         </form>

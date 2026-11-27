@@ -50,6 +50,25 @@ def streak_bonus(streak):
 # Gallery vote categories: "best" = Best drawing, "wtf" = What even is that?
 VOTE_CATEGORIES = ("best", "wtf")
 
+# Teams mode: up to four wizard-themed teams. A team's score is its members' points added up.
+TEAMS = [
+    {"name": "Wizards", "emoji": "🧙", "color": "#6C47FF"},
+    {"name": "Dragons", "emoji": "🐉", "color": "#E5484D"},
+    {"name": "Owls", "emoji": "🦉", "color": "#2D7FF9"},
+    {"name": "Unicorns", "emoji": "🦄", "color": "#E83E8C"},
+]
+
+# Sabotage shop: spend points while someone is drawing. One purchase per player per turn.
+SHOP = {
+    "hint": {"cost": 100},                 # one extra letter, just for you
+    "fog": {"cost": 150, "secs": 6},       # blur a rival's canvas
+    "freeze": {"cost": 200, "secs": 8},    # a rival can't guess for a while
+}
+
+# Blind mode: the drawer can't see their own canvas. Drawer points x3, or -100 if nobody gets it.
+BLIND_MULT = 3
+BLIND_PENALTY = 100
+
 
 def load_words():
     tiers = {level: [] for level in LEVELS}
@@ -113,6 +132,10 @@ class Player:
         self.score = 0
         self.turn_points = 0
         self.streak = 0          # correct guesses in a row (turns you draw don't count)
+        self.team = None         # index into TEAMS when teams mode is on
+        self.bought_turn = 0     # turn_id of this player's last shop purchase
+        self.frozen_until = 0.0  # can't guess until this time (shop: freeze)
+        self.extra_revealed = set()  # letters revealed just for this player (shop: hint)
         self.guessed = False
         self.q = None
         self.connected = False
@@ -148,6 +171,8 @@ class Room:
         self.turn_id = 0           # increases every turn; identifies drawings
         self.drawer_name = ""
         self.gallery = []          # [{"id", "drawer", "drawerName", "word", "level", "ops"}]
+        self.teams_count = 0       # 0 = everyone for themselves, else 2-4 teams
+        self.blind = False         # the current drawer chose blind mode
         self.votes = {cat: {} for cat in VOTE_CATEGORIES}   # category -> {voter id: drawing id}
 
     # ---------- messaging ----------
@@ -159,15 +184,42 @@ class Room:
     def system(self, text, kind="system"):
         self.broadcast({"type": "chat", "kind": kind, "text": text})
 
-    def masked(self):
-        return "".join(c if (not c.isalnum() or i in self.revealed) else "_"
+    def masked(self, p=None):
+        shown = self.revealed | (p.extra_revealed if p else set())
+        return "".join(c if (not c.isalnum() or i in shown) else "_"
                        for i, c in enumerate(self.word))
+
+    def team_scores(self):
+        if not self.teams_count:
+            return []
+        return [{"index": i, **TEAMS[i],
+                 "score": sum(q.score for q in self.players.values() if q.team == i),
+                 "size": sum(1 for q in self.players.values() if q.team == i)}
+                for i in range(self.teams_count)]
+
+    def assign_teams(self):
+        """Shuffle everyone into balanced teams (or clear teams when teams mode is off)."""
+        people = list(self.players.values())
+        random.shuffle(people)
+        for i, q in enumerate(people):
+            q.team = i % self.teams_count if self.teams_count else None
+
+    def smallest_team(self):
+        sizes = [sum(1 for q in self.players.values() if q.team == i) for i in range(self.teams_count)]
+        return sizes.index(min(sizes))
 
     def snapshot(self, p):
         show_word = bool(self.word) and (
             p.id == self.drawer or p.guessed or self.phase == "turn_end")
-        ends_in = max(0, int((self.deadline - time.time()) * 1000)) if self.deadline else None
+        now = time.time()
+        ends_in = max(0, int((self.deadline - now) * 1000)) if self.deadline else None
         return {
+            "teamsCount": self.teams_count,
+            "teams": self.team_scores(),
+            "blind": self.blind if self.word else False,
+            "shop": {k: v["cost"] for k, v in SHOP.items()},
+            "boughtThisTurn": self.phase == "drawing" and p.bought_turn == self.turn_id,
+            "frozenMs": max(0, int((p.frozen_until - now) * 1000)) if self.phase == "drawing" else 0,
             "type": "state",
             "room": self.code,
             "lanUrl": LAN_URL,
@@ -178,7 +230,7 @@ class Room:
             "drawTime": self.draw_time,
             "drawer": self.drawer,
             "endsIn": ends_in,
-            "hint": self.masked() if self.word else None,
+            "hint": self.masked(p) if self.word else None,
             "word": self.word if show_word else None,
             "choices": [{**c, "mult": LEVELS[c["level"]]} for c in self.choices]
             if (self.phase == "choosing" and p.id == self.drawer) else None,
@@ -190,7 +242,7 @@ class Room:
             "players": [
                 {"id": q.id, "name": q.name, "color": q.color, "score": q.score,
                  "turnPoints": q.turn_points, "guessed": q.guessed, "connected": q.connected,
-                 "streak": q.streak}
+                 "streak": q.streak, "team": q.team}
                 for q in self.players.values()
             ],
         }
@@ -260,13 +312,16 @@ class Room:
         self.strokes = []
         self.revealed = set()
         self.hints_given = 0
+        self.blind = False
         for p in self.players.values():
             p.guessed = False
             p.turn_points = 0
+            p.extra_revealed = set()
+            p.frozen_until = 0.0
         self.broadcast({"type": "clear"})
         self.push_state()
 
-    def choose(self, choice):
+    def choose(self, choice, blind=False):
         self.word = choice["word"]
         self.level = choice["level"]
         self.used_words.add(self.word)
@@ -277,8 +332,12 @@ class Room:
         self.drawer_name = drawer.name if drawer else "Someone"
         mult = LEVELS[self.level]
         article = "an" if self.level[0] in "aeiou" else "a"
+        self.blind = bool(blind)
         self.system(f"{drawer.name if drawer else 'Someone'} is drawing {article} {self.level} word "
                     f"({mult:g}x points)!")
+        if self.blind:
+            self.system(f"🙈 {self.drawer_name} is drawing BLIND: {BLIND_MULT}x drawer points, "
+                        f"or -{BLIND_PENALTY} if nobody gets it!", kind="good")
         self.push_state()
 
     def end_turn(self, reason, played=False):
@@ -299,6 +358,12 @@ class Room:
                     if p.streak >= 3:
                         self.system(f"{p.name}'s 🔥{p.streak} streak is over.", kind="leave")
                     p.streak = 0
+            drawer = self.players.get(self.drawer)
+            if self.blind and drawer and not any(q.guessed for q in self.guessers()):
+                lost = min(BLIND_PENALTY, drawer.score)
+                drawer.score -= lost
+                drawer.turn_points -= lost
+                self.system(f"🙈 Nobody got {drawer.name}'s blind drawing: -{lost} points.", kind="leave")
         self.push_state()
 
     def end_game(self):
@@ -309,6 +374,10 @@ class Room:
         ranked = sorted(self.players.values(), key=lambda p: -p.score)
         if ranked:
             self.system(f"Game over! 🏆 {ranked[0].name} wins with {ranked[0].score} points.", kind="good")
+        teams = sorted(self.team_scores(), key=lambda t: -t["score"])
+        if teams:
+            top = teams[0]
+            self.system(f"🏆 Team {top['emoji']} {top['name']} wins with {top['score']} points!", kind="good")
         self.push_state()
 
     def to_lobby(self, why):
@@ -406,7 +475,7 @@ def act_choose(room, p, data):
     choice = next((c for c in room.choices if c["word"] == data.get("word")), None)
     if not choice:
         return "Pick one of the offered words"
-    room.choose(choice)
+    room.choose(choice, blind=data.get("blind") is True)
 
 
 def valid_op(o):
@@ -449,6 +518,9 @@ def act_chat(room, p, data):
     text = clean_text(data.get("text"), 100)
     if not text:
         return None
+    frozen_for = p.frozen_until - time.time()
+    if room.phase == "drawing" and frozen_for > 0 and p.id != room.drawer and not p.guessed:
+        return f"You're frozen 🧊 for {int(frozen_for) + 1} more seconds"
     if room.phase == "drawing" and room.word:
         in_the_know = lambda q: q.id == room.drawer or q.guessed
         if in_the_know(p):
@@ -469,7 +541,7 @@ def act_chat(room, p, data):
             p.guessed = True
             drawer = room.players.get(room.drawer)
             if drawer:
-                bonus = int(round((25 + base / 4) * mult))
+                bonus = int(round((25 + base / 4) * mult * (BLIND_MULT if room.blind else 1)))
                 drawer.score += bonus
                 drawer.turn_points += bonus
             text = f"{p.name} guessed the word! ✨"
@@ -519,9 +591,87 @@ def act_vote(room, p, data):
     room.push_state()
 
 
+def act_teams(room, p, data):
+    """Host turns teams mode on (2-4 teams) or off; everyone is shuffled into balanced teams."""
+    if p.id != room.host:
+        return "Only the host can set up teams"
+    if room.phase not in ("lobby", "game_over"):
+        return "Set up teams between games"
+    try:
+        count = int(data.get("count", 0))
+    except (TypeError, ValueError):
+        return "Bad team count"
+    if count not in (0, 2, 3, 4):
+        return "Pick 2, 3 or 4 teams"
+    room.teams_count = count
+    room.assign_teams()
+    if count:
+        room.system(f"Teams are set! {count} teams, shuffled at random.", kind="good")
+    room.push_state()
+
+
+def act_join_team(room, p, data):
+    if not room.teams_count:
+        return "Teams mode is off"
+    if room.phase not in ("lobby", "game_over"):
+        return "You can switch teams between games"
+    team = data.get("team")
+    if not isinstance(team, int) or not 0 <= team < room.teams_count:
+        return "That team doesn't exist"
+    p.team = team
+    room.push_state()
+
+
+def act_buy(room, p, data):
+    """Sabotage shop: hint (extra letter for you), fog (blur a rival), freeze (a rival can't guess)."""
+    item = data.get("item")
+    if item not in SHOP:
+        return "That's not in the shop"
+    if room.phase != "drawing" or not room.word:
+        return "The shop is open while someone is drawing"
+    if p.bought_turn == room.turn_id:
+        return "One shop item per turn"
+    cost = SHOP[item]["cost"]
+    if p.score < cost:
+        return f"You need {cost} points for that"
+
+    if item == "hint":
+        if p.id == room.drawer or p.guessed:
+            return "You already know the word"
+        letters = [i for i, c in enumerate(room.word) if c.isalnum()]
+        hidden = [i for i in letters if i not in room.revealed and i not in p.extra_revealed]
+        if len(hidden) <= 1:
+            return "No more letters to reveal"
+        p.extra_revealed.add(random.choice(hidden))
+        message = f"🔍 {p.name} bought a hint."
+    else:
+        target = room.players.get(data.get("target"))
+        if not target or target.id == p.id:
+            return "Pick another player"
+        if room.teams_count and target.team == p.team:
+            return f"{target.name} is on your team!"
+        if target.guessed:
+            return f"{target.name} already guessed it"
+        secs = SHOP[item]["secs"]
+        if item == "freeze":
+            if target.id == room.drawer:
+                return "The drawer can't be frozen"
+            target.frozen_until = time.time() + secs
+            message = f"🧊 {p.name} froze {target.name} for {secs} seconds!"
+        else:
+            target.send({"type": "effect", "kind": "fog", "by": p.name, "ms": secs * 1000})
+            message = f"🌫️ {p.name} fogged {target.name}'s screen!"
+        target.send({"type": "effect", "kind": "hit", "item": item, "by": p.name})
+
+    p.score -= cost
+    p.bought_turn = room.turn_id
+    room.system(message, kind="good")
+    room.push_state()
+
+
 ACTIONS = {"start": act_start, "choose": act_choose, "draw": act_draw,
            "undo": act_undo, "clear": act_clear, "chat": act_chat, "kick": act_kick,
-           "vote": act_vote}
+           "vote": act_vote, "teams": act_teams, "jointeam": act_join_team, "buy": act_buy}
 
 
 def api_join(data):
@@ -549,6 +699,8 @@ def api_join(data):
             used = {q.color for q in room.players.values()}
             color = next((c for c in AVATAR_COLORS if c not in used), random.choice(AVATAR_COLORS))
             p = Player(name, color)
+            if room.teams_count:
+                p.team = room.smallest_team()   # late joiners even out the teams
             room.players[p.id] = p
             if not room.host:
                 room.host = p.id

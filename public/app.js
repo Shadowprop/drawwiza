@@ -142,6 +142,7 @@ function handle(m) {
     case 'draw': m.ops.forEach(drawOp); break;
     case 'strokes': resetCanvas(); m.ops.forEach(drawOp); break;
     case 'clear': resetCanvas(); break;
+    case 'effect': applyEffect(m); break;
     case 'kicked': {
       S.kicked = true;
       S.es?.close();
@@ -401,14 +402,19 @@ function render() {
   const ranked = [...st.players].sort((a, b) => b.score - a.score);
   const rankOf = new Map(ranked.map((p, i) => [p.id, i + 1]));
   const iAmHost = st.host === S.pid;
-  $('#players').innerHTML = st.players.map((p) => `
-    <div class="player ${p.id === S.pid ? 'me' : ''} ${p.guessed ? 'guessed' : ''} ${p.connected ? '' : 'away'} ${p.id === st.drawer && playing ? 'drawing' : ''}">
+  const teamBoard = st.teams?.length
+    ? `<div class="team-board">${[...st.teams].sort((a, b) => b.score - a.score).map((t) => `
+        <div class="team-chip" style="--team:${esc(t.color)}">${t.emoji} ${esc(t.name)} <b>${t.score}</b></div>`).join('')}</div>`
+    : '';
+  $('#players').innerHTML = teamBoard + st.players.map((p) => `
+    <div class="player ${p.id === S.pid ? 'me' : ''} ${p.guessed ? 'guessed' : ''} ${p.connected ? '' : 'away'} ${p.id === st.drawer && playing ? 'drawing' : ''} ${teamOf(st, p) ? 'on-team' : ''}"
+      ${teamOf(st, p) ? `style="--team:${esc(teamOf(st, p).color)}" title="Team ${esc(teamOf(st, p).name)}"` : ''}>
       <span class="rank">#${rankOf.get(p.id)}</span>
       <span class="avatar" style="background:${p.color}">${esc(p.name[0]?.toUpperCase())}
         ${p.id === st.drawer && playing ? '<span class="badge" title="Drawing">✏️</span>' : p.id === st.host ? '<span class="badge" title="Host">👑</span>' : ''}
       </span>
       <span class="info">
-        <div class="name">${esc(p.name)} ${p.id === S.pid ? '<em>(you)</em>' : ''}</div>
+        <div class="name">${teamOf(st, p) ? teamOf(st, p).emoji + ' ' : ''}${esc(p.name)} ${p.id === S.pid ? '<em>(you)</em>' : ''}</div>
         <div class="score">${p.id === st.drawer && playing ? 'Drawing · ' : ''}${p.score} pts${streakBadge(p.streak)}</div>
       </span>
       ${iAmHost && p.id !== S.pid ? `<button class="kick" data-kick="${esc(p.id)}" data-name="${esc(p.name)}" title="Remove ${esc(p.name)} from the game" aria-label="Remove ${esc(p.name)} from the game">✕</button>` : ''}
@@ -419,8 +425,13 @@ function render() {
   tag.classList.toggle('hidden', st.phase !== 'drawing');
   if (st.phase === 'drawing') {
     const lvl = st.level ? ` <span class="lvl lvl-${esc(st.level)}">${levelLabel(st.level, st.mult)}</span>` : '';
-    tag.innerHTML = (isDrawer ? '✏️ <b>You’re</b> drawing' : `✏️ <b>${esc(playerName(st.drawer))}</b> is drawing`) + lvl;
+    const blindChip = st.blind ? ' <span class="lvl lvl-hard">🙈 Blind</span>' : '';
+    tag.innerHTML = (isDrawer ? '✏️ <b>You’re</b> drawing' : `✏️ <b>${esc(playerName(st.drawer))}</b> is drawing`) + lvl + blindChip;
   }
+  // Blind mode: the drawer's own canvas is hidden (drawing still works and everyone else sees it).
+  $('.canvas-wrap').classList.toggle('blind', !!(st.blind && isDrawer && st.phase === 'drawing'));
+
+  renderShop(st, me, isDrawer);
 
   // Toolbar + canvas cursor
   $('#toolbar').classList.toggle('hidden', !(isDrawer && st.phase === 'drawing'));
@@ -428,9 +439,11 @@ function render() {
 
   // Chat input hint
   const input = $('#chatInput');
+  S.frozenUntil = st.frozenMs > 0 ? performance.now() + st.frozenMs : 0;
   input.placeholder = st.phase === 'drawing'
     ? (isDrawer ? 'Chat with players who guessed it…' : me.guessed ? 'You got it! Chat with the others who did…' : 'Type your guess here…')
     : 'Say hi to the team…';
+  updateFrozen();
 
   renderOverlay(st, isDrawer);
   renderGallery(st);
@@ -527,6 +540,102 @@ document.addEventListener('keydown', (e) => {
   else if (!$('#gallery').classList.contains('hidden')) closeGallery();
 });
 
+/* ---------------- sabotage shop ---------------- */
+const SHOP_ITEMS = {
+  hint: { icon: '🔍', name: 'Hint', needsTarget: false },
+  fog: { icon: '🌫️', name: 'Fog', needsTarget: true },
+  freeze: { icon: '🧊', name: 'Freeze', needsTarget: true },
+};
+function shopTargets(st, item) {
+  const me = st.players.find((p) => p.id === S.pid);
+  return st.players.filter((p) => p.id !== S.pid && !p.guessed
+    && !(st.teamsCount && me && p.team === me.team)
+    && !(item === 'freeze' && p.id === st.drawer));
+}
+function renderShop(st, me, isDrawer) {
+  const shop = $('#shop');
+  const open = st.phase === 'drawing';
+  shop.classList.toggle('hidden', !open);
+  if (!open) { closeShopPicker(); return; }
+  shop.querySelectorAll('[data-item]').forEach((b) => {
+    const item = b.dataset.item;
+    const cost = st.shop?.[item] ?? 0;
+    b.querySelector('b').textContent = cost;
+    let why = '';
+    if (st.boughtThisTurn) why = 'One shop item per turn';
+    else if ((me.score || 0) < cost) why = `You need ${cost} points`;
+    else if (item === 'hint' && (isDrawer || me.guessed)) why = 'You already know the word';
+    else if (SHOP_ITEMS[item].needsTarget && !shopTargets(st, item).length) why = 'Nobody to target';
+    b.disabled = !!why;
+    b.title = why || b.dataset.desc;
+  });
+}
+function closeShopPicker() { $('#shopTargets').classList.add('hidden'); S.shopItem = null; }
+async function buy(item, target) {
+  closeShopPicker();
+  try { await api('buy', { item, target }); Sfx.play('buy'); } catch (err) { toast(err.message); }
+}
+$('#shop').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-target]');
+  if (t) return buy(S.shopItem, t.dataset.target);
+  const b = e.target.closest('[data-item]');
+  if (!b || b.disabled) return;
+  const item = b.dataset.item;
+  if (!SHOP_ITEMS[item].needsTarget) return buy(item);
+  if (S.shopItem === item) return closeShopPicker();
+  S.shopItem = item;
+  const picker = $('#shopTargets');
+  const meta = SHOP_ITEMS[item];
+  picker.innerHTML = `<p>${meta.icon} ${meta.name} who?</p>` + shopTargets(S.state, item)
+    .map((p) => `<button class="btn small" data-target="${esc(p.id)}">${esc(p.name)}</button>`).join('');
+  picker.classList.remove('hidden');
+});
+document.addEventListener('click', (e) => { if (S.shopItem && !e.target.closest('#shop')) closeShopPicker(); });
+
+// Effects of other players' sabotage on you.
+let fogTimer;
+function applyEffect(m) {
+  if (m.kind === 'fog') {
+    const wrap = $('.canvas-wrap');
+    $('#fogNote').textContent = `🌫️ ${m.by} fogged your screen!`;
+    wrap.classList.add('fogged');
+    clearTimeout(fogTimer);
+    fogTimer = setTimeout(() => wrap.classList.remove('fogged'), Math.min(Number(m.ms) || 6000, 15000));
+  } else if (m.kind === 'hit') {
+    Sfx.play('sabotage');
+    if (m.item === 'freeze') toast(`🧊 ${m.by} froze you! You can't guess for a few seconds.`);
+  }
+}
+function updateFrozen() {
+  const input = $('#chatInput');
+  const left = S.frozenUntil ? Math.ceil((S.frozenUntil - performance.now()) / 1000) : 0;
+  if (left > 0) {
+    input.disabled = true;
+    input.placeholder = `🧊 Frozen for ${left}s…`;
+    $('#chatForm').classList.add('frozen');
+  } else if (input.disabled) {
+    S.frozenUntil = 0;
+    input.disabled = false;
+    $('#chatForm').classList.remove('frozen');
+    if (S.state) render();
+  }
+}
+
+/* ---------------- teams ---------------- */
+const teamOf = (st, p) => (st.teams || []).find((t) => t.index === p.team);
+function teamColumns(st, myTeam, isHost) {
+  if (!st.teamsCount) return '';
+  return `<div class="team-cols">${st.teams.map((t) => {
+    const members = st.players.filter((p) => p.team === t.index);
+    return `<div class="team-col" style="--team:${esc(t.color)}">
+      <div class="team-name">${t.emoji} ${esc(t.name)}</div>
+      <ul>${members.map((p) => `<li>${esc(p.name)}${p.id === S.pid ? ' <em>(you)</em>' : ''}</li>`).join('') || '<li class="empty">Nobody yet</li>'}</ul>
+      ${myTeam === t.index ? '<span class="team-here">Your team</span>' : `<button class="btn small" data-team="${t.index}">Join</button>`}
+    </div>`;
+  }).join('')}</div>
+  ${isHost ? '<p><button class="btn small ghost" data-act="shuffle">🔀 Shuffle teams</button></p>' : ''}`;
+}
+
 function inviteLink() {
   const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
   return `${local ? S.state.lanUrl : location.origin}/?room=${S.state.room}`;
@@ -540,7 +649,9 @@ $('#inviteBtn').onclick = copyInvite;
 function renderOverlay(st, isDrawer) {
   const ov = $('#overlay');
   const isHost = st.host === S.pid;
-  const key = [st.phase, st.host, isHost, st.players.length, st.drawer, st.round, (st.choices || []).map((c) => c.word).join(), st.word].join('|');
+  const myTeam = st.players.find((p) => p.id === S.pid)?.team;
+  const key = [st.phase, st.host, isHost, st.players.length, st.drawer, st.round, (st.choices || []).map((c) => c.word).join(), st.word,
+    st.teamsCount, st.players.map((p) => p.id + ':' + p.team).join(), (st.teams || []).map((t) => t.score).join()].join('|');
   if (key === S.overlayKey) return;
   S.overlayKey = key;
 
@@ -560,10 +671,12 @@ function renderOverlay(st, isDrawer) {
           <div class="settings">
             <label>Rounds<select id="setRounds">${opt([1, 2, 3, 4, 5, 6], S.settings.rounds, (v) => v)}</select></label>
             <label>Draw time<select id="setTime">${opt([45, 60, 80, 100, 120, 150], S.settings.drawTime, (v) => v + ' seconds')}</select></label>
+            <label>Teams<select id="setTeams">${opt([0, 2, 3, 4], st.teamsCount, (v) => (v ? `${v} teams` : 'Everyone for themselves'))}</select></label>
           </div>
+          ${teamColumns(st, myTeam, isHost)}
           <button class="btn primary" data-act="start" ${enough ? '' : 'disabled'}>Start game</button>
           <p style="margin-top:12px">${enough ? `${st.players.length} players ready` : 'Waiting for at least one more player…'}</p>`
-        : `<p>Waiting for ${esc(playerName(st.host))} to start the game…</p>`}
+        : `${teamColumns(st, myTeam, isHost)}<p>Waiting for ${esc(playerName(st.host))} to start the game…</p>`}
       </div>`;
   } else if (st.phase === 'choosing') {
     html = isDrawer
@@ -572,7 +685,9 @@ function renderOverlay(st, isDrawer) {
              <button class="btn choice lvl-${esc(c.level)}" data-word="${esc(c.word)}">
                <span class="choice-word">${esc(c.word)}</span>
                <span class="lvl">${levelLabel(c.level, c.mult)}</span>
-             </button>`).join('')}</div></div>`
+             </button>`).join('')}</div>
+           <label class="blind-pick" for="blindPick"><input type="checkbox" id="blindPick">
+             <span>🙈 <b>Draw blind.</b> Your canvas is hidden while you draw. You get ×3 drawer points, but lose 100 if nobody gets it.</span></label></div>`
       : `<div class="panel"><h2>${esc(playerName(st.drawer))} is choosing a word…</h2><p>Get your guessing fingers ready. 🪄</p></div>`;
   } else if (st.phase === 'turn_end') {
     const rows = [...st.players].sort((a, b) => b.turnPoints - a.turnPoints)
@@ -587,6 +702,8 @@ function renderOverlay(st, isDrawer) {
     html = `
       <div class="panel">
         <h2>Game over!</h2>
+        ${st.teams?.length ? `<div class="team-results">${[...st.teams].sort((a, b) => b.score - a.score).map((t, i) => `
+          <div class="team-result ${i === 0 ? 'win' : ''}" style="--team:${esc(t.color)}">${i === 0 ? '🏆 ' : ''}${t.emoji} ${esc(t.name)} <b>${t.score}</b></div>`).join('')}</div>` : ''}
         <div class="podium">${podiumOrder.map((i) => `<div class="p${i + 1}"><span>${medal[i]}</span>${esc(ranked[i].name)}<small>${ranked[i].score} pts</small></div>`).join('')}</div>
         ${st.gallery?.length ? `<p><button class="btn primary" data-act="gallery">🖼️ See the gallery &amp; vote</button></p>` : ''}
         ${isHost ? `<button class="btn gold" data-act="start" ${st.players.length >= 2 ? '' : 'disabled'}>Play again</button>`
@@ -599,6 +716,7 @@ function renderOverlay(st, isDrawer) {
 $('#overlay').addEventListener('change', (e) => {
   if (e.target.id === 'setRounds') S.settings.rounds = +e.target.value;
   if (e.target.id === 'setTime') S.settings.drawTime = +e.target.value;
+  if (e.target.id === 'setTeams') api('teams', { count: +e.target.value }).catch((err) => toast(err.message));
 });
 $('#overlay').addEventListener('click', async (e) => {
   const b = e.target.closest('button');
@@ -606,10 +724,13 @@ $('#overlay').addEventListener('click', async (e) => {
   try {
     if (b.dataset.act === 'copy') return copyInvite();
     if (b.dataset.act === 'gallery') return openGallery();
+    if (b.dataset.act === 'shuffle') return await api('teams', { count: S.state.teamsCount });
+    if (b.dataset.team) return await api('jointeam', { team: +b.dataset.team });
     if (b.dataset.act === 'start') { b.disabled = true; await api('start', S.settings); }
     if (b.dataset.word) {
+      const blind = !!$('#blindPick')?.checked;
       document.querySelectorAll('[data-word]').forEach((x) => (x.disabled = true));
-      await api('choose', { word: b.dataset.word });
+      await api('choose', { word: b.dataset.word, blind });
     }
   } catch (err) { toast(err.message); b.disabled = false; }
 });
@@ -656,5 +777,6 @@ setInterval(() => {
   // Tick each of the last 5 seconds of a drawing turn.
   if (st?.phase === 'drawing' && secs !== null && secs >= 1 && secs <= 5 && secs !== lastTick) Sfx.play('tick');
   lastTick = secs;
+  if (S.frozenUntil) updateFrozen();
 }, 200);
 let lastTick = null;

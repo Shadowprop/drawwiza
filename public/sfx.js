@@ -49,6 +49,8 @@ window.Sfx = (() => {
       arp([523, 659, 784, 1047, 1319], 0.055, 0.24, { type: 'triangle', gain: 0.24 });
       tone(1568, 0.28, 0.35, { gain: 0.12 });
     },
+    buy: () => { tone(988, 0, 0.08, { type: 'square', gain: 0.06 }); tone(1319, 0.07, 0.16, { type: 'square', gain: 0.06 }); }, // coin
+    sabotage: () => tone(700, 0, 0.45, { type: 'sawtooth', gain: 0.08, slideTo: 140 }), // you got hit
     otherCorrect: () => { tone(880, 0, 0.16, { gain: 0.12 }); tone(1319, 0.07, 0.22, { gain: 0.1 }); },
     close: () => tone(420, 0, 0.14, { type: 'square', gain: 0.05, slideTo: 540 }),
     join: () => tone(620, 0, 0.12, { gain: 0.1, slideTo: 940 }),
